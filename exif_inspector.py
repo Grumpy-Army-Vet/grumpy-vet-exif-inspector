@@ -181,33 +181,42 @@ class ExifInspector(tk.Tk):
         super().__init__()
         self.title("Grumpy Vet EXIF Inspector")
         self.configure(bg=BG)
-        self.geometry("815x700")
-        self.minsize(760, 640)
+
+        # Open large: about 85% of the screen, centered
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(1400, int(sw * 0.85)), min(1050, int(sh * 0.88))
+        self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
+        self.minsize(820, 680)
 
         self.image_path = None
+        self.src_img = None      # full photo (downsized copy) for redraws
         self.photo = None
         self.checks = {}
+        self._redraw_job = None
 
-        self._build_top()
-        tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
+        # Bottom first so it always keeps its space; top gets the rest
         self._build_bottom()
-        self._show_placeholder()
+        tk.Frame(self, bg=BORDER, height=1).pack(side="bottom", fill="x")
+        self._build_top()
 
     # --- layout ---
     def _build_top(self):
         top = tk.Frame(self, bg=BG)
-        top.pack(fill="x", padx=10, pady=(18, 18))
+        top.pack(side="top", fill="both", expand=True, padx=10, pady=(18, 18))
 
+        # Checkboxes on the right, fixed width
+        right = tk.Frame(top, bg=BG)
+        right.pack(side="right", anchor="n", padx=(32, 20))
+
+        # Photo viewer on the left, takes all remaining space
         left = tk.Frame(top, bg=BG)
-        left.pack(side="left", anchor="n")
+        left.pack(side="left", fill="both", expand=True)
+        RoundButton(left, "Open Photograph", self.open_photo,
+                    width=200).pack(side="bottom", fill="x", pady=(8, 0))
         self.img_canvas = tk.Canvas(left, width=IMG_W, height=IMG_H, bg=BG,
                                     highlightthickness=0)
-        self.img_canvas.pack()
-        RoundButton(left, "Open Photograph", self.open_photo,
-                    width=IMG_W).pack(pady=(8, 0))
-
-        right = tk.Frame(top, bg=BG)
-        right.pack(side="left", anchor="n", padx=(32, 0))
+        self.img_canvas.pack(fill="both", expand=True)
+        self.img_canvas.bind("<Configure>", self._schedule_redraw)
         tk.Label(right, text="Select EXIF Data", bg=BG, fg=TEXT,
                  font=FONT_BOLD).pack(anchor="w", pady=(0, 6))
         for key, label, _out, default in self.FIELDS:
@@ -217,7 +226,7 @@ class ExifInspector(tk.Tk):
 
     def _build_bottom(self):
         bottom = tk.Frame(self, bg=BG)
-        bottom.pack(fill="both", expand=True, padx=14, pady=(18, 10))
+        bottom.pack(side="bottom", fill="x", padx=14, pady=(18, 10))
 
         tk.Label(bottom, text="Metadata Output", bg=BG, fg=TEXT,
                  font=FONT_BOLD).pack(anchor="w", pady=(0, 10))
@@ -249,16 +258,30 @@ class ExifInspector(tk.Tk):
         out.paste(img, (0, 0), mask)
         return out
 
-    def _show_placeholder(self):
-        img = Image.new("RGB", (IMG_W, IMG_H), "#eeeeee")
-        self._display(self._round_corners(img))
-        self.img_canvas.create_text(IMG_W // 2, IMG_H // 2, text="No photograph loaded",
-                                    fill="#888888", font=FONT)
+    def _schedule_redraw(self, _event=None):
+        # Debounce so dragging the window edge stays smooth
+        if self._redraw_job:
+            self.after_cancel(self._redraw_job)
+        self._redraw_job = self.after(60, self._redraw)
 
-    def _display(self, pil_img):
-        self.photo = ImageTk.PhotoImage(pil_img)
-        self.img_canvas.delete("all")
-        self.img_canvas.create_image(0, 0, image=self.photo, anchor="nw")
+    def _redraw(self):
+        self._redraw_job = None
+        c = self.img_canvas
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 20 or h < 20:
+            return
+        c.delete("all")
+        if self.src_img is None:
+            img = self._round_corners(Image.new("RGB", (w, h), "#eeeeee"))
+            self.photo = ImageTk.PhotoImage(img)
+            c.create_image(0, 0, image=self.photo, anchor="nw")
+            c.create_text(w // 2, h // 2, text="No photograph loaded",
+                          fill="#888888", font=FONT)
+            return
+        # Show the whole photo (no cropping), centered in the viewer
+        img = self._round_corners(ImageOps.contain(self.src_img, (w, h), Image.LANCZOS))
+        self.photo = ImageTk.PhotoImage(img)
+        c.create_image(w // 2, h // 2, image=self.photo, anchor="center")
 
     # --- actions ---
     def open_photo(self):
@@ -271,12 +294,13 @@ class ExifInspector(tk.Tk):
         try:
             with Image.open(path) as img:
                 img = ImageOps.exif_transpose(img).convert("RGB")
-                thumb = ImageOps.fit(img, (IMG_W, IMG_H), Image.LANCZOS)
+                img.thumbnail((2400, 2400), Image.LANCZOS)  # keeps resizing quick
         except Exception as e:
             messagebox.showerror("Open Photograph", f"Could not open image:\n{e}")
             return
         self.image_path = path
-        self._display(self._round_corners(thumb))
+        self.src_img = img
+        self._redraw()
         self.generate()
 
     def generate(self):
