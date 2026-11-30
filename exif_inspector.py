@@ -223,37 +223,6 @@ def format_value(v):
     return str(v)
 
 
-def read_exif(path):
-    with Image.open(path) as img:
-        exif = img.getexif()
-        sub = exif.get_ifd(TAG_EXIF_IFD)
-
-    make = (exif.get(TAG_MAKE) or "").strip()
-    model = (exif.get(TAG_MODEL) or "").strip()
-    # Avoid "NIKON CORPORATION NIKON Z 9" style duplication
-    if make and model and make.split()[0].lower() in model.lower():
-        camera = model
-    else:
-        camera = f"{make} {model}".strip()
-
-    iso = sub.get(TAG_ISO)
-    if isinstance(iso, (tuple, list)):
-        iso = iso[0] if iso else None
-
-    fnum = _num(sub.get(TAG_FNUMBER))
-    focal = _num(sub.get(TAG_FOCAL))
-
-    return {
-        "camera": camera or None,
-        "lens": (sub.get(TAG_LENS_MODEL) or "").strip() or None,
-        "iso": str(iso) if iso else None,
-        "shutter": format_shutter(sub.get(TAG_EXPOSURE)),
-        "aperture": f"f/{fnum:g}" if fnum else None,
-        "focal": f"{focal:g}mm" if focal else None,
-        "datetime": sub.get(TAG_DATETIME_ORIG) or exif.get(TAG_DATETIME),
-    }
-
-
 def read_all_tags(path):
     """Every EXIF tag in the file, as a list of (key, name, value_text)."""
     with Image.open(path) as img:
@@ -278,7 +247,14 @@ def read_all_tags(path):
                 if name in seen:
                     name = f"{name} ({group})"
                 seen.add(name)
-                text = format_value(raw)
+                if group == "exif" and tid == TAG_EXPOSURE:
+                    text = format_shutter(raw) or format_value(raw)
+                elif group == "exif" and tid == TAG_FNUMBER and _num(raw):
+                    text = f"f/{_num(raw):g}"
+                elif group == "exif" and tid == TAG_FOCAL and _num(raw):
+                    text = f"{_num(raw):g}mm"
+                else:
+                    text = format_value(raw)
                 if len(text) > MAX_VALUE_LEN:
                     text = text[:MAX_VALUE_LEN] + "…"
                 tags.append((f"{group}:{tid}", name, text or "(empty)"))
@@ -287,17 +263,6 @@ def read_all_tags(path):
 
 # ---------- Main app ----------
 class ExifInspector(tk.Tk):
-    FIELDS = [
-        # key, checkbox label, output label, default
-        ("camera", "Camera model", "Camera", True),
-        ("lens", "Lens model", "Lens", True),
-        ("iso", "ISO", "ISO", True),
-        ("shutter", "Shutter speed", "Shutter Speed", True),
-        ("aperture", "Aperture", "Aperture", True),
-        ("focal", "Focal length", "Focal Length", True),
-        ("datetime", "Date and time", "Date/Time", False),
-    ]
-
     def __init__(self):
         super().__init__()
         self.title("Grumpy Vet EXIF Inspector")
@@ -312,7 +277,6 @@ class ExifInspector(tk.Tk):
         self.image_path = None
         self.src_img = None      # full photo (downsized copy) for redraws
         self.photo = None
-        self.checks = {}         # the seven summary fields
         self.tag_checks = []     # (CircleCheck, name, value) for every tag in the photo
         self._redraw_job = None
 
@@ -335,18 +299,10 @@ class ExifInspector(tk.Tk):
         self.check_scroll.pack(fill="both", expand=True)
         panel = self.check_scroll.inner
 
-        for key, label, _out, default in self.FIELDS:
-            cb = CircleCheck(panel, label, default)
-            cb.pack(anchor="w", pady=5)
-            self.checks[key] = cb
-
-        # Every tag found in the photo goes below this divider
-        tk.Frame(panel, bg=BORDER, height=1).pack(fill="x", pady=(14, 10), padx=(0, 8))
-        tk.Label(panel, text="All Tags in This Photo", bg=BG, fg=TEXT,
-                 font=FONT_BOLD).pack(anchor="w", pady=(0, 6))
         self.select_all = CircleCheck(panel, "Select all tags", False,
                                       command=self._toggle_all_tags)
-        self.select_all.pack(anchor="w", pady=5)
+        self.select_all.pack(anchor="w", pady=(0, 5))
+        tk.Frame(panel, bg=BORDER, height=1).pack(fill="x", pady=(6, 6), padx=(0, 8))
         self.tag_panel = tk.Frame(panel, bg=BG)
         self.tag_panel.pack(fill="x", anchor="w")
         self._show_tag_placeholder("Open a photograph to list its tags.")
@@ -482,17 +438,7 @@ class ExifInspector(tk.Tk):
         if not self.image_path:
             messagebox.showinfo("Generate Output", "Open a photograph first.")
             return
-        try:
-            data = read_exif(self.image_path)
-        except Exception as e:
-            messagebox.showerror("Generate Output", f"Could not read EXIF:\n{e}")
-            return
-        lines = [f"{out}: {data.get(key) or 'Not available'}"
-                 for key, _lbl, out, _d in self.FIELDS if self.checks[key].get()]
-        extra = [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
-        if lines and extra:
-            lines.append("")            # blank line between summary and full tags
-        lines.extend(extra)
+        lines = [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
 
@@ -504,8 +450,6 @@ class ExifInspector(tk.Tk):
             self.update()  # keep clipboard after window loses focus
 
     def clear_all(self):
-        for cb in self.checks.values():
-            cb.set(False)
         for cb, _n, _v in self.tag_checks:
             cb.set(False)
         self.select_all.set(False)
