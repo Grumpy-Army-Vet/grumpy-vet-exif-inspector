@@ -17,6 +17,12 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageOps, ExifTags
 
+try:                                   # use the computer's trusted certificates
+    import truststore                  # for model downloads (fixes SSL errors)
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 try:                                   # lets Pillow open iPhone HEIC photos
     from pillow_heif import register_heif_opener
     register_heif_opener()
@@ -498,7 +504,7 @@ def grade_photo(path):
         look_parts += [_scale(aes, *AESTHETIC_RANGE), _scale(tq, *TOPIQ_RANGE)]
         look_bits += [f"aesthetic {aes:.2f}", f"TOPIQ {tq:.2f}"]
     except Exception as e:
-        notes.append(f"Scoring models unavailable ({type(e).__name__}: {str(e)[:80]}).")
+        notes.append(f"Scoring models unavailable ({type(e).__name__}: {str(e)[:200]}).")
     look_score = sum(look_parts) / len(look_parts) if look_parts else None
 
     # --- EXIF warnings (notes only; they don't change the number) ---
