@@ -3,14 +3,25 @@
 Grumpy Vet EXIF Inspector
 A Tkinter EXIF viewer that mimics the original window layout.
 
-Requires Pillow:
-    pip install pillow
-    (Chromebook/Debian: sudo apt install python3-tk python3-pil python3-pil.imagetk)
+The viewer needs only Pillow. Photo grading also needs numpy, opencv-python,
+torch, torchvision, ultralytics and pyiqa (install_grader.sh sets these up).
+Run it with:  ~/venvs/exif-grader/bin/python exif_inspector.py
 """
+
+import math
+import queue
+import threading
+from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from PIL import Image, ImageTk, ImageDraw, ImageOps, ExifTags
+
+try:                                   # lets Pillow open iPhone HEIC photos
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+except ImportError:
+    pass
 
 # ---------- Look and feel ----------
 BG = "#ffffff"
@@ -261,6 +272,279 @@ def read_all_tags(path):
     return tags
 
 
+# ---------- Photo grading ----------
+# Everything you might want to tune is in this block.
+
+# How much each category counts. Must add up to 1.0.
+GRADE_WEIGHTS = {
+    "sharpness":   0.30,
+    "exposure":    0.20,
+    "noise":       0.15,
+    "composition": 0.20,
+    "look":        0.15,
+}
+
+# Calibration: raw measurement that earns a 1 and a 10.
+SHARP_RANGE = (15.0, 600.0)     # focus measure on the bird (log scale)
+NOISE_RANGE = (8.0, 1.0)        # noise level (lower is better)
+SEPARATION_RANGE = (1.0, 30.0)  # bird sharpness / background sharpness (log scale)
+AESTHETIC_RANGE = (3.5, 6.5)    # LAION aesthetic model (it rarely leaves 3-7)
+TOPIQ_RANGE = (0.30, 0.75)      # TOPIQ technical-quality model (0-1)
+
+# A soft bird is a soft photo: the grade can't exceed sharpness + this much.
+# Set to None to turn the cap off.
+SHARPNESS_CAP = 3.0
+
+# Bird size as a fraction of the frame -> score
+SIZE_POINTS = [(0.002, 1), (0.01, 3), (0.03, 6), (0.08, 9),
+               (0.40, 10), (0.70, 8), (1.00, 6)]
+
+WORK_SIZE = 2000                # long side, in pixels, used for measurements
+BIRD_CLASS = 14                 # "bird" in the detection model's list
+BIRD_CONF = 0.25                # minimum detection confidence
+YOLO_WEIGHTS = "yolo11l-seg.pt" # bird finder/outliner (downloads on first use)
+MODEL_DIR = Path.home() / ".exif-grader"
+
+_models = {}                    # loaded once, reused for every photo
+
+
+def _clamp(x, lo=1.0, hi=10.0):
+    return max(lo, min(hi, x))
+
+
+def _scale(value, worst, best, log=False):
+    """Map a measurement onto 1-10, where `worst` -> 1 and `best` -> 10."""
+    if log:
+        value, worst, best = (math.log10(max(v, 1e-6)) for v in (value, worst, best))
+    return _clamp(1 + 9 * (value - worst) / (best - worst))
+
+
+def _device():
+    import torch
+    if torch.backends.mps.is_available():
+        return "mps"
+    if torch.cuda.is_available():
+        return "cuda"
+    return "cpu"
+
+
+def _yolo():
+    if "yolo" not in _models:
+        from ultralytics import YOLO
+        MODEL_DIR.mkdir(exist_ok=True)
+        _models["yolo"] = YOLO(str(MODEL_DIR / YOLO_WEIGHTS))
+    return _models["yolo"]
+
+
+def _iqa_score(name, tensor):
+    """Score with a pyiqa model; fall back to the CPU if the GPU can't run it."""
+    import pyiqa
+    import torch
+    for dev in ([_device(), "cpu"] if _device() != "cpu" else ["cpu"]):
+        key = (name, dev)
+        try:
+            if key not in _models:
+                _models[key] = pyiqa.create_metric(name, device=dev)
+            with torch.no_grad():
+                return float(_models[key](tensor).item())
+        except Exception:
+            if dev == "cpu":
+                raise
+
+
+def find_bird(arr):
+    """Return (mask, confidence, bird_count) for the largest bird, or (None, 0, 0)."""
+    model = _yolo()
+    kw = dict(classes=[BIRD_CLASS], conf=BIRD_CONF, retina_masks=True, verbose=False)
+    try:
+        res = model.predict(arr, device=_device(), **kw)[0]
+    except Exception:                      # some GPU ops are unsupported; use CPU
+        res = model.predict(arr, device="cpu", **kw)[0]
+    if res.masks is None or len(res.masks) == 0:
+        return None, 0.0, 0
+    masks = res.masks.data.cpu().numpy() > 0.5
+    areas = masks.reshape(len(masks), -1).sum(axis=1)
+    i = int(areas.argmax())
+    mask = masks[i]
+    if mask.shape != arr.shape[:2]:        # safety: resize mask to the photo
+        import cv2
+        mask = cv2.resize(mask.astype("uint8"), (arr.shape[1], arr.shape[0]),
+                          interpolation=cv2.INTER_NEAREST) > 0
+    return mask, float(res.boxes.conf[i]), len(masks)
+
+
+def _exif_numbers(path):
+    with Image.open(path) as img:
+        sub = img.getexif().get_ifd(TAG_EXIF_IFD)
+    iso = sub.get(TAG_ISO)
+    if isinstance(iso, (tuple, list)):
+        iso = iso[0] if iso else None
+    return {
+        "exposure": _num(sub.get(TAG_EXPOSURE)),
+        "focal": _num(sub.get(TAG_FOCAL)),
+        "focal35": _num(sub.get(0xA405)),       # FocalLengthIn35mmFilm
+        "iso": _num(iso),
+    }
+
+
+def grade_photo(path):
+    """Grade a photo 1-10. Returns {"grade", "parts", "notes"}."""
+    import numpy as np
+    import cv2
+
+    notes = []
+    with Image.open(path) as im:
+        img = ImageOps.exif_transpose(im).convert("RGB")
+    img.thumbnail((WORK_SIZE, WORK_SIZE), Image.LANCZOS)
+    arr = np.asarray(img)
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape
+
+    # --- find the bird ---
+    mask, conf, count = find_bird(arr)
+    have_bird = mask is not None and mask.sum() > 200
+    if have_bird:
+        if count > 1:
+            notes.append(f"{count} birds found; graded the largest.")
+    else:
+        notes.append("No bird detected; judged the whole frame, "
+                     "and size/placement was left out of the grade.")
+        mask = np.ones_like(gray, dtype=bool)
+
+    # --- sharpness: best-focused part of the bird (eye/head usually) ---
+    lap = cv2.Laplacian(cv2.GaussianBlur(gray, (3, 3), 0), cv2.CV_64F)
+    mean = cv2.blur(lap, (32, 32))
+    local_var = np.maximum(cv2.blur(lap * lap, (32, 32)) - mean * mean, 0)
+    inner = cv2.erode(mask.astype(np.uint8), np.ones((7, 7), np.uint8), iterations=2) > 0
+    if inner.sum() < 500:
+        inner = mask
+    focus = float(np.percentile(local_var[inner], 90))
+    sharp_score = _scale(focus, *SHARP_RANGE, log=True)
+    sharp_detail = f"focus measure {focus:.0f}"
+    if have_bird:
+        sharp_detail = f"bird found ({conf:.0%} sure), " + sharp_detail
+
+    # --- exposure: clipping and brightness on the bird ---
+    brightest = arr.max(axis=2)[mask]
+    bird_gray = gray[mask]
+    hl = float((brightest >= 250).mean())
+    sh = float((bird_gray <= 5).mean())
+    level = float(bird_gray.mean()) / 255
+    frame_hl = float((arr.max(axis=2) >= 250).mean())
+    exp_score = 10.0
+    exp_score -= min(6, hl * 100 * 1.5)
+    exp_score -= min(4, sh * 100 * 0.75)
+    if level < 0.30:
+        exp_score -= min(4, (0.30 - level) * 15)
+    elif level > 0.70:
+        exp_score -= min(4, (level - 0.70) * 15)
+    if frame_hl > 0.05:
+        exp_score -= 1
+    exp_score = _clamp(exp_score)
+    who = "bird" if have_bird else "frame"
+    exp_detail = f"{hl:.1%} of {who} blown out, {sh:.1%} blocked shadows"
+    if hl >= 0.01:
+        notes.append(f"Highlights clipped on {hl:.1%} of the {who}.")
+    if level < 0.30:
+        notes.append(f"The {who} is dark.")
+    elif level > 0.70:
+        notes.append(f"The {who} is bright.")
+
+    # --- noise: estimated in the smooth areas of the frame ---
+    g = gray.astype(np.float64)
+    k = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], dtype=np.float64)
+    resp = np.abs(cv2.filter2D(g, -1, k))
+    grad = cv2.magnitude(cv2.Sobel(g, cv2.CV_64F, 1, 0), cv2.Sobel(g, cv2.CV_64F, 0, 1))
+    flat = grad < np.percentile(grad, 40)
+    sigma = float(resp[flat].mean() * math.sqrt(math.pi / 2) / 6)
+    noise_score = _scale(sigma, *NOISE_RANGE)
+    noise_detail = f"noise level {sigma:.1f}"
+
+    # --- composition: bird size, cut-off edges, placement ---
+    comp_score = comp_detail = None
+    if have_bird:
+        area = float(mask.mean())
+        xs, ys = zip(*SIZE_POINTS)
+        size_score = float(np.interp(math.log10(max(area, 1e-4)),
+                                     [math.log10(x) for x in xs], ys))
+        rows, cols = np.where(mask)
+        edges = sum([rows.min() <= 2, rows.max() >= h - 3,
+                     cols.min() <= 2, cols.max() >= w - 3])
+        cx, cy = cols.mean() / w, rows.mean() / h
+        spots = [(0.5, 0.5)] + [(x, y) for x in (1 / 3, 2 / 3) for y in (1 / 3, 2 / 3)]
+        d = min(math.hypot(cx - x, cy - y) for x, y in spots)
+        comp_score = _clamp(size_score - min(4, edges * 1.5) - min(3, max(0, d - 0.2) * 10))
+        comp_detail = f"bird fills {area:.1%} of frame"
+        if edges:
+            comp_detail += f", touches {edges} edge{'s' if edges > 1 else ''}"
+            notes.append("The bird touches the frame edge; check for a cut-off tail, wing or feet.")
+        if area < 0.01:
+            notes.append("The bird is very small in the frame.")
+
+    # --- overall look: background separation + two scoring models ---
+    look_parts, look_bits = [], []
+    if have_bird:
+        bg = ~(cv2.dilate(mask.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0)
+        if bg.sum() > 1000:
+            bg_sharp = float(np.percentile(local_var[bg], 50))
+            ratio = focus / (bg_sharp + 1)
+            look_parts.append(_scale(ratio, *SEPARATION_RANGE, log=True))
+            look_bits.append(f"separation {ratio:.0f}x")
+    try:
+        import torchvision.transforms.functional as TF
+        tensor = TF.to_tensor(img).unsqueeze(0)
+        aes = _iqa_score("laion_aes", tensor)
+        tq = _iqa_score("topiq_nr", tensor)
+        look_parts += [_scale(aes, *AESTHETIC_RANGE), _scale(tq, *TOPIQ_RANGE)]
+        look_bits += [f"aesthetic {aes:.2f}", f"TOPIQ {tq:.2f}"]
+    except Exception as e:
+        notes.append(f"Scoring models unavailable ({type(e).__name__}: {str(e)[:80]}).")
+    look_score = sum(look_parts) / len(look_parts) if look_parts else None
+
+    # --- EXIF warnings (notes only; they don't change the number) ---
+    try:
+        ex = _exif_numbers(path)
+        fl = ex["focal35"] or ex["focal"]
+        if ex["exposure"] and fl and ex["exposure"] > 1 / fl:
+            notes.append(f"Shutter {format_shutter(ex['exposure'])} at {fl:g}mm is slower "
+                         "than 1/focal length; if it's soft, suspect motion or shake.")
+        if ex["iso"] and ex["iso"] >= 6400:
+            notes.append(f"ISO {ex['iso']:g} is high; some noise is expected.")
+    except Exception:
+        pass
+
+    # --- combine ---
+    parts = [
+        ("sharpness", "Subject sharpness", sharp_score, sharp_detail),
+        ("exposure", "Exposure", exp_score, exp_detail),
+        ("noise", "Noise", noise_score, noise_detail),
+        ("composition", "Size & placement", comp_score, comp_detail),
+        ("look", "Overall look", look_score, ", ".join(look_bits)),
+    ]
+    used = [(GRADE_WEIGHTS[k], s) for k, _l, s, _d in parts if s is not None]
+    total_w = sum(wt for wt, _s in used)
+    grade = _clamp(sum(wt * s for wt, s in used) / total_w)
+    if SHARPNESS_CAP is not None and grade > sharp_score + SHARPNESS_CAP:
+        grade = sharp_score + SHARPNESS_CAP
+        notes.insert(0, "Grade capped because the subject isn't sharp.")
+    return {"grade": grade,
+            "parts": [(label, s, d) for _k, label, s, d in parts],
+            "notes": notes}
+
+
+def format_grade_report(result):
+    lines = [f"Grade: {result['grade']:.1f} / 10", ""]
+    for label, score, detail in result["parts"]:
+        if score is None:
+            lines.append(f"  {label:<18} —    (not graded)")
+        else:
+            lines.append(f"  {label:<18} {score:4.1f}  ({detail})")
+    if result["notes"]:
+        lines.append("")
+        lines.extend(f"• {n}" for n in result["notes"])
+    return "\n".join(lines)
+
+
 # ---------- Main app ----------
 class ExifInspector(tk.Tk):
     def __init__(self):
@@ -279,6 +563,8 @@ class ExifInspector(tk.Tk):
         self.photo = None
         self.tag_checks = []     # (CircleCheck, name, value) for every tag in the photo
         self._redraw_job = None
+        self._grading = False
+        self._grade_q = queue.Queue()   # results come back from the grading thread
 
         # Bottom first so it always keeps its space; top gets the rest
         self._build_bottom()
@@ -340,15 +626,18 @@ class ExifInspector(tk.Tk):
         )
         self.output.pack(side="left", fill="both", expand=True)
         out_bar.configure(command=self.output.yview)
+        self.output.tag_configure("report", font="TkFixedFont")  # lines up the columns
 
-        for i in range(3):
+        for i in range(4):
             btns.columnconfigure(i, weight=1, uniform="b")
         RoundButton(btns, "Generate Output", self.generate).grid(
             row=0, column=0, sticky="ew", padx=(0, 4))
-        RoundButton(btns, "Copy All", self.copy_all).grid(
+        RoundButton(btns, "Grade Photo", self.grade).grid(
             row=0, column=1, sticky="ew", padx=4)
+        RoundButton(btns, "Copy All", self.copy_all).grid(
+            row=0, column=2, sticky="ew", padx=4)
         RoundButton(btns, "Clear All", self.clear_all).grid(
-            row=0, column=2, sticky="ew", padx=(4, 0))
+            row=0, column=3, sticky="ew", padx=(4, 0))
 
     # --- tag checkbox list ---
     def _show_tag_placeholder(self, msg):
@@ -441,6 +730,52 @@ class ExifInspector(tk.Tk):
         lines = [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
+
+    # --- grading ---
+    def grade(self):
+        if not self.image_path:
+            messagebox.showinfo("Grade Photo", "Open a photograph first.")
+            return
+        if self._grading:
+            return
+        self._grading = True
+        self._set_report("Grading…  (the first time, the AI models download "
+                         "and this can take a few minutes)")
+        threading.Thread(target=self._grade_worker, args=(self.image_path,),
+                         daemon=True).start()
+        self.after(200, self._check_grade)
+
+    def _grade_worker(self, path):
+        # Runs in the background; never touches the window directly.
+        try:
+            report = format_grade_report(grade_photo(path))
+        except ImportError as e:
+            report = (f"Grading packages not found ({e.name}).\n"
+                      "Run the inspector with ~/venvs/exif-grader/bin/python")
+        except Exception as e:
+            report = f"Grading failed: {type(e).__name__}: {e}"
+        self._grade_q.put((path, report))
+
+    def _check_grade(self):
+        try:
+            path, report = self._grade_q.get_nowait()
+        except queue.Empty:
+            self.after(200, self._check_grade)
+            return
+        self._grading = False
+        if path == self.image_path:          # ignore if a new photo was opened
+            self._set_report(report)
+
+    def _set_report(self, text):
+        """Show the grade below the EXIF lines, replacing any earlier grade."""
+        out = self.output
+        if "report" in out.tag_names() and out.tag_ranges("report"):
+            out.delete(out.tag_ranges("report")[0], "end")
+        body = out.get("1.0", "end").rstrip()
+        out.delete("1.0", "end")
+        out.insert("1.0", body)
+        out.insert("end", ("\n\n" if body else "") + text, "report")
+        out.see("end")
 
     def copy_all(self):
         text = self.output.get("1.0", "end").strip()

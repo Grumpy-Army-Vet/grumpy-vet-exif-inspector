@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Grumpy Vet EXIF Inspector - photo grading setup
+# Creates a private Python environment and installs the grading packages.
+# Works on macOS (python.org Python) and Linux (Zorin/Ubuntu).
+#
+# Run with:   bash install_grader.sh
+# To use a different Python:   PYTHON=python3.13 bash install_grader.sh
+
+set -u
+
+VENV="$HOME/venvs/exif-grader"
+PYTHON="${PYTHON:-python3}"
+
+echo "== Grumpy Vet EXIF Inspector: grading setup =="
+
+# --- 1. Check Python ---
+if ! command -v "$PYTHON" >/dev/null 2>&1; then
+    echo "ERROR: '$PYTHON' not found."
+    exit 1
+fi
+echo "Using: $(command -v "$PYTHON")  ($("$PYTHON" --version 2>&1))"
+
+if ! "$PYTHON" -c "import tkinter" 2>/dev/null; then
+    echo "ERROR: this Python has no Tkinter."
+    echo "  Linux fix: sudo apt install python3-tk"
+    exit 1
+fi
+
+# --- 2. Create the virtual environment ---
+if [ -d "$VENV" ]; then
+    echo "Environment already exists at $VENV - reusing it."
+else
+    echo "Creating environment at $VENV ..."
+    mkdir -p "$(dirname "$VENV")"
+    if ! "$PYTHON" -m venv "$VENV"; then
+        echo "ERROR: could not create the environment."
+        echo "  Linux fix: sudo apt install python3-venv"
+        exit 1
+    fi
+fi
+
+PY="$VENV/bin/python"
+"$PY" -m pip install --upgrade pip --quiet
+
+# --- 3. Install packages one group at a time, keep going on failure ---
+FAILED=()
+
+install_group() {
+    local label="$1"; shift
+    echo
+    echo "-- Installing $label: $* --"
+    if "$PY" -m pip install --upgrade "$@"; then
+        echo "   OK: $label"
+    else
+        echo "   FAILED: $label"
+        FAILED+=("$label")
+    fi
+}
+
+install_group "basics"            numpy pillow pillow-heif opencv-python
+install_group "PyTorch"           torch torchvision
+install_group "bird detection"    ultralytics
+install_group "scoring models"    pyiqa
+install_group "Spyder support"    spyder-kernels
+
+# --- 4. Check that everything imports ---
+echo
+echo "== Checking installs =="
+"$PY" - <<'EOF'
+import importlib
+checks = [("numpy", "numpy"), ("Pillow", "PIL"), ("pillow-heif", "pillow_heif"),
+          ("OpenCV", "cv2"), ("PyTorch", "torch"), ("torchvision", "torchvision"),
+          ("ultralytics", "ultralytics"), ("pyiqa", "pyiqa"),
+          ("spyder-kernels", "spyder_kernels"), ("Tkinter", "tkinter")]
+for label, mod in checks:
+    try:
+        m = importlib.import_module(mod)
+        print(f"  OK       {label:15} {getattr(m, '__version__', '')}")
+    except Exception as e:
+        print(f"  MISSING  {label:15} ({type(e).__name__}: {e})")
+
+try:
+    import torch
+    if torch.backends.mps.is_available():
+        print("\n  Graphics: Apple GPU (MPS) available")
+    elif torch.cuda.is_available():
+        print("\n  Graphics: NVIDIA GPU (CUDA) available")
+    else:
+        print("\n  Graphics: none - models will run on the processor (fine, just slower)")
+except Exception:
+    pass
+EOF
+
+# --- 5. Summary ---
+echo
+if [ ${#FAILED[@]} -eq 0 ]; then
+    echo "== All done. =="
+else
+    echo "== Finished with problems in: ${FAILED[*]} =="
+    echo "Copy the error lines above and send them along."
+    echo "If the problem is Python 3.14 support, rerun with Python 3.13:"
+    echo "    rm -rf \"$VENV\""
+    echo "    PYTHON=python3.13 bash install_grader.sh"
+fi
+echo
+echo "Environment Python (for Spyder's interpreter setting):"
+echo "    $PY"
