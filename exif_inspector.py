@@ -301,6 +301,16 @@ TOPIQ_RANGE = (0.30, 0.75)      # TOPIQ technical-quality model (0-1)
 # Set to None to turn the cap off.
 SHARPNESS_CAP = 3.0
 
+# Verdict printed beside the grade: (lowest grade for this label, label)
+GRADE_LABELS = [
+    (9.0, "Expert: frame it"),
+    (8.0, "Advanced: a keeper"),
+    (6.5, "Good enough for Facebook"),
+    (5.0, "Meh: delete with mild regret"),
+    (3.5, "Amateur: the bird deserved better"),
+    (0.0, "Put the camera down: doing more harm than good"),
+]
+
 # Bird size as a fraction of the frame -> score
 SIZE_POINTS = [(0.002, 1), (0.01, 3), (0.03, 6), (0.08, 9),
                (0.40, 10), (0.70, 8), (1.00, 6)]
@@ -539,7 +549,9 @@ def grade_photo(path):
 
 
 def format_grade_report(result):
-    lines = [f"Grade: {result['grade']:.1f} / 10", ""]
+    grade = round(result["grade"], 1)          # label matches the number shown
+    label = next(text for low, text in GRADE_LABELS if grade >= low)
+    lines = [f"Grade: {grade:.1f} / 10   {label}", ""]
     for label, score, detail in result["parts"]:
         if score is None:
             lines.append(f"  {label:<18} —    (not graded)")
