@@ -78,7 +78,15 @@ install_group() {
 }
 
 install_group "basics"            numpy pillow pillow-heif opencv-python truststore
-install_group "PyTorch"           torch torchvision
+# On Linux, plain "pip install torch" pulls the NVIDIA (CUDA) build: several GB
+# of GPU libraries. Without an NVIDIA card, get the much smaller CPU-only build.
+if [ "$(uname)" = "Linux" ] && ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo
+    echo "No NVIDIA GPU found: using the CPU-only PyTorch build (much smaller download)."
+    install_group "PyTorch" torch torchvision --index-url https://download.pytorch.org/whl/cpu
+else
+    install_group "PyTorch"           torch torchvision
+fi
 install_group "bird detection"    ultralytics
 install_group "scoring models"    pyiqa
 install_group "bird ID"           pybioclip

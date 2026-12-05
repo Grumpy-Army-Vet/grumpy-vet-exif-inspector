@@ -60,6 +60,11 @@ TAG_FOCAL = 0x920A
 TAG_LENS_MODEL = 0xA434
 IFD_POINTERS = {TAG_EXIF_IFD, TAG_GPS_IFD, TAG_INTEROP_IFD}
 
+# File-dialog filter. Linux matches these case-sensitively, so list both
+# cases or camera files like _Z090001.JPG won't show up.
+_EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "webp")
+IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
+
 
 # ---------- Custom widgets ----------
 def rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
@@ -241,15 +246,25 @@ def format_value(v):
     return str(v)
 
 
+def _ifd(exif, tag):
+    """One EXIF group, or {} if the photo doesn't have it.
+    (Older Pillow, like the 10.2 that Ubuntu 24.04 / Zorin 18 ships,
+    raises KeyError instead of returning an empty group.)"""
+    try:
+        return exif.get_ifd(tag)
+    except (KeyError, TypeError, ValueError):
+        return {}
+
+
 def read_all_tags(path):
     """Every EXIF tag in the file, as a list of (key, name, value_text)."""
     with Image.open(path) as img:
         exif = img.getexif()
         groups = [
             ("main", exif, ExifTags.TAGS),
-            ("exif", exif.get_ifd(TAG_EXIF_IFD), ExifTags.TAGS),
-            ("gps", exif.get_ifd(TAG_GPS_IFD), ExifTags.GPSTAGS),
-            ("interop", exif.get_ifd(TAG_INTEROP_IFD), ExifTags.TAGS),
+            ("exif", _ifd(exif, TAG_EXIF_IFD), ExifTags.TAGS),
+            ("gps", _ifd(exif, TAG_GPS_IFD), ExifTags.GPSTAGS),
+            ("interop", _ifd(exif, TAG_INTEROP_IFD), ExifTags.TAGS),
         ]
         tags, seen = [], set()
         for group, ifd, names in groups:
@@ -397,7 +412,7 @@ def find_bird(arr):
 
 def _exif_numbers(path):
     with Image.open(path) as img:
-        sub = img.getexif().get_ifd(TAG_EXIF_IFD)
+        sub = _ifd(img.getexif(), TAG_EXIF_IFD)
     iso = sub.get(TAG_ISO)
     if isinstance(iso, (tuple, list)):
         iso = iso[0] if iso else None
@@ -943,7 +958,7 @@ class ExifInspector(tk.Tk):
     def open_photo(self):
         path = filedialog.askopenfilename(
             title="Open Photograph",
-            filetypes=[("Images", "*.jpg *.jpeg *.tif *.tiff *.png *.heic *.webp"),
+            filetypes=[("Images", IMAGE_PATTERNS),
                        ("All files", "*.*")])
         if not path:
             return
