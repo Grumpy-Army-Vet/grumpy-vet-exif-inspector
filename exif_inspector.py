@@ -10,6 +10,7 @@ Run it with:  ~/venvs/exif-grader/bin/python exif_inspector.py
 """
 
 import math
+import os
 import queue
 import threading
 from pathlib import Path
@@ -426,6 +427,7 @@ def _exif_numbers(path):
 
 def grade_photo(path):
     """Grade a photo 1-10. Returns {"grade", "parts", "notes"}."""
+    _free_models("grade")
     import numpy as np
     import cv2
 
@@ -580,27 +582,99 @@ ID_PADDING = 0.15               # extra margin around each bird when cropping
 ID_MIN_SIZE = 40                # pixels; smaller birds are skipped
 
 
+BIRD_CACHE = MODEL_DIR / "bioclip_birds.pt"   # birds-only species list, built once
+
+# Below this much RAM, unload the grading models before bird ID (and vice versa)
+# so both sets never sit in memory at once. Costs a few seconds per switch.
+LOW_MEMORY_GB = 12
+
+
+def _ram_gb():
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+    except (ValueError, OSError, AttributeError):
+        return 64.0                     # unknown: assume plenty
+
+
+def _free_models(job):
+    """On low-memory machines, drop the other job's models before loading ours."""
+    if _ram_gb() >= LOW_MEMORY_GB:
+        return
+    if job == "id":       # drop the pyiqa scoring models (keys like ("topiq_nr", "cpu"))
+        drop = [k for k in _models if isinstance(k, tuple) and k[0] != "bioclip"]
+    else:                 # grading: drop BioCLIP
+        drop = [k for k in _models if isinstance(k, tuple) and k[0] == "bioclip"]
+    for k in drop:
+        del _models[k]
+    if drop:
+        import gc
+        gc.collect()
+
+
 def _bird_classifier(device):
-    """BioCLIP 2, narrowed to birds (and to your regional list, if present)."""
+    """BioCLIP 2, narrowed to birds (and to your regional list, if present).
+
+    BioCLIP's full species list is 2.66 GB and covers ~all life; loading it
+    whole needs more memory than a 7-8 GB machine can spare. So the first run
+    reads it memory-mapped, keeps only the birds, and saves that small subset
+    to BIRD_CACHE. Every run after that loads just the birds.
+    """
     key = ("bioclip", device)
     if key not in _models:
+        import numpy as np
+        import torch
         from bioclip import TreeOfLifeClassifier
-        clf = TreeOfLifeClassifier(device=device)
-        data = clf.get_label_data()
-        keep = data["class"] == "Aves"
+
+        class BirdOnlyClassifier(TreeOfLifeClassifier):
+            def _birds(self):
+                if getattr(self, "_bird_data", None) is None:
+                    cached = None
+                    if BIRD_CACHE.exists():
+                        try:
+                            cached = torch.load(BIRD_CACHE, weights_only=False)
+                            if cached.get("model") != self.model_str:
+                                cached = None
+                        except Exception:
+                            cached = None
+                    if cached is None:
+                        import json
+                        names_path = self.get_cached_datafile("embeddings/txt_emb_species.json")
+                        with open(names_path, encoding="utf-8") as fd:
+                            all_names = json.load(fd)
+                        idx = [i for i, n in enumerate(all_names)
+                               if len(n[0]) > 2 and n[0][2] == "Aves"]
+                        names = [all_names[i] for i in idx]
+                        del all_names
+                        emb_path = self.get_cached_datafile("embeddings/txt_emb_species.npy")
+                        full = np.load(emb_path, mmap_mode="r")      # stays on disk
+                        emb = torch.from_numpy(np.ascontiguousarray(full[:, idx]))
+                        del full
+                        cached = {"model": self.model_str, "emb": emb, "names": names}
+                        MODEL_DIR.mkdir(exist_ok=True)
+                        torch.save(cached, BIRD_CACHE)
+                    self._bird_data = cached
+                return self._bird_data
+
+            def get_txt_emb(self):
+                return self._birds()["emb"]
+
+            def get_txt_names(self):
+                return self._birds()["names"]
+
+        clf = BirdOnlyClassifier(device=device)
         note = "Considering every bird species worldwide."
         if REGION_LIST.exists():
+            data = clf.get_label_data()
             names = {ln.strip().lower() for ln in REGION_LIST.read_text().splitlines()
                      if ln.strip() and not ln.lstrip().startswith("#")}
-            regional = keep & (data["species"].str.lower().isin(names)
-                               | data["common_name"].str.lower().isin(names))
+            regional = (data["species"].str.lower().isin(names)
+                        | data["common_name"].str.lower().isin(names))
             if regional.sum() >= 5:
-                keep = regional
+                clf.apply_filter(regional.tolist())
                 note = f"Limited to your regional list ({int(regional.sum())} species)."
             else:
                 note = ("Regional list matched fewer than 5 species, "
                         "so every bird species worldwide was considered.")
-        clf.apply_filter(keep.tolist())
         _models[key] = (clf, note)
     return _models[key]
 
@@ -624,6 +698,7 @@ def _nice(name):
 
 def identify_birds(path):
     """Identify each bird in the photo. Returns {"birds": [...], "notes": [...]}."""
+    _free_models("id")
     import numpy as np
 
     with Image.open(path) as im:
@@ -1005,6 +1080,10 @@ class ExifInspector(tk.Tk):
             messagebox.showinfo(title, "Open a photograph first.")
             return
         if kind in self._busy:
+            return
+        if self._busy and _ram_gb() < LOW_MEMORY_GB:
+            # Grading and bird ID together need more memory than this machine has
+            messagebox.showinfo(title, "Please wait for the current job to finish first.")
             return
         self._busy.add(kind)
         self._set_section(kind, waiting_text)
