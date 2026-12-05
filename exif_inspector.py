@@ -3,8 +3,9 @@
 Grumpy Vet EXIF Inspector
 A Tkinter EXIF viewer that mimics the original window layout.
 
-The viewer needs only Pillow. Photo grading also needs numpy, opencv-python,
-torch, torchvision, ultralytics and pyiqa (install_grader.sh sets these up).
+The viewer needs only Pillow. Grading and bird ID also need numpy,
+opencv-python, torch, torchvision, ultralytics, pyiqa and pybioclip
+(install_grader.sh sets these up).
 Run it with:  ~/venvs/exif-grader/bin/python exif_inspector.py
 """
 
@@ -368,14 +369,19 @@ def _iqa_score(name, tensor):
                 raise
 
 
-def find_bird(arr):
-    """Return (mask, confidence, bird_count) for the largest bird, or (None, 0, 0)."""
+def _detect_birds(arr):
+    """Run the bird finder on an image array; returns the ultralytics result."""
     model = _yolo()
     kw = dict(classes=[BIRD_CLASS], conf=BIRD_CONF, retina_masks=True, verbose=False)
     try:
-        res = model.predict(arr, device=_device(), **kw)[0]
+        return model.predict(arr, device=_device(), **kw)[0]
     except Exception:                      # some GPU ops are unsupported; use CPU
-        res = model.predict(arr, device="cpu", **kw)[0]
+        return model.predict(arr, device="cpu", **kw)[0]
+
+
+def find_bird(arr):
+    """Return (mask, confidence, bird_count) for the largest bird, or (None, 0, 0)."""
+    res = _detect_birds(arr)
     if res.masks is None or len(res.masks) == 0:
         return None, 0.0, 0
     masks = res.masks.data.cpu().numpy() > 0.5
@@ -548,6 +554,165 @@ def grade_photo(path):
             "notes": notes}
 
 
+# ---------- Bird identification (BioCLIP 2) ----------
+# Optional list of the birds in your area, one name per line, common or
+# scientific (e.g. "White Ibis" or "Eudocimus albus"). Lines starting with #
+# are ignored. Without it, every bird species in the world is considered.
+REGION_LIST = MODEL_DIR / "region_birds.txt"
+ID_UNSURE_BELOW = 0.50          # below this, the answer is flagged "uncertain"
+ID_MAX_BIRDS = 6                # most birds to identify in one photo
+ID_PADDING = 0.15               # extra margin around each bird when cropping
+ID_MIN_SIZE = 40                # pixels; smaller birds are skipped
+
+
+def _bird_classifier(device):
+    """BioCLIP 2, narrowed to birds (and to your regional list, if present)."""
+    key = ("bioclip", device)
+    if key not in _models:
+        from bioclip import TreeOfLifeClassifier
+        clf = TreeOfLifeClassifier(device=device)
+        data = clf.get_label_data()
+        keep = data["class"] == "Aves"
+        note = "Considering every bird species worldwide."
+        if REGION_LIST.exists():
+            names = {ln.strip().lower() for ln in REGION_LIST.read_text().splitlines()
+                     if ln.strip() and not ln.lstrip().startswith("#")}
+            regional = keep & (data["species"].str.lower().isin(names)
+                               | data["common_name"].str.lower().isin(names))
+            if regional.sum() >= 5:
+                keep = regional
+                note = f"Limited to your regional list ({int(regional.sum())} species)."
+            else:
+                note = ("Regional list matched fewer than 5 species, "
+                        "so every bird species worldwide was considered.")
+        clf.apply_filter(keep.tolist())
+        _models[key] = (clf, note)
+    return _models[key]
+
+
+def _classify(crops, k=3):
+    from bioclip import Rank
+    devices = [_device(), "cpu"] if _device() != "cpu" else ["cpu"]
+    for dev in devices:
+        try:
+            clf, note = _bird_classifier(dev)
+            return clf.predict(crops, Rank.SPECIES, k=k), note
+        except Exception:
+            if dev == "cpu":
+                raise
+
+
+def _nice(name):
+    name = (name or "").strip()
+    return name[:1].upper() + name[1:] if name else "(no common name)"
+
+
+def identify_birds(path):
+    """Identify each bird in the photo. Returns {"birds": [...], "notes": [...]}."""
+    import numpy as np
+
+    with Image.open(path) as im:
+        full = ImageOps.exif_transpose(im).convert("RGB")
+    small = full.copy()
+    small.thumbnail((WORK_SIZE, WORK_SIZE), Image.LANCZOS)
+    scale = full.width / small.width
+    W, H = full.size
+
+    notes = []
+    res = _detect_birds(np.asarray(small))
+    boxes = []
+    masks = None
+    if res.boxes is not None and len(res.boxes):
+        xyxy = res.boxes.xyxy.cpu().numpy() * scale
+        if res.masks is not None:
+            masks = res.masks.data.cpu().numpy() > 0.5
+        order = sorted(range(len(xyxy)),
+                       key=lambda i: -(xyxy[i][2] - xyxy[i][0]) * (xyxy[i][3] - xyxy[i][1]))
+        for i in order:
+            x1, y1, x2, y2 = xyxy[i]
+            if min(x2 - x1, y2 - y1) < ID_MIN_SIZE:
+                continue
+            boxes.append(((x1, y1, x2, y2), int(i)))
+        if len(boxes) > ID_MAX_BIRDS:
+            notes.append(f"{len(boxes)} birds found; identified the {ID_MAX_BIRDS} largest.")
+            boxes = boxes[:ID_MAX_BIRDS]
+
+    crops, where = [], []
+    if boxes:
+        blurred = None
+        if masks is not None and len(masks) > 1:
+            from PIL import ImageFilter
+            blurred = full.filter(ImageFilter.GaussianBlur(30))
+        across, down = [], []
+        for (x1, y1, x2, y2), idx in boxes:
+            src = full
+            if blurred is not None:
+                # Blur out any *other* bird inside this crop so only one is judged
+                others = np.zeros(masks.shape[1:], dtype=bool)
+                for j in range(len(masks)):
+                    if j != idx:
+                        others |= masks[j]
+                others &= ~masks[idx]
+                if others.any():
+                    m = Image.fromarray(others.astype(np.uint8) * 255).resize(full.size)
+                    src = Image.composite(blurred, full, m)
+            pw, ph = (x2 - x1) * ID_PADDING, (y2 - y1) * ID_PADDING
+            crops.append(src.crop((max(0, int(x1 - pw)), max(0, int(y1 - ph)),
+                                   min(W, int(x2 + pw)), min(H, int(y2 + ph)))))
+            cx, cy = (x1 + x2) / 2 / W, (y1 + y2) / 2 / H
+            across.append("left" if cx < 0.4 else "right" if cx > 0.6 else "center")
+            down.append("upper" if cy < 0.4 else "lower" if cy > 0.6 else "middle")
+        if len(boxes) == 1:
+            where = [""]
+        elif len(set(across)) == len(across):
+            where = across
+        else:
+            where = [("center" if (d, a) == ("middle", "center") else f"{d} {a}")
+                     for d, a in zip(down, across)]
+            if len(set(where)) < len(where):   # still ambiguous: just number them
+                where = [f"#{i + 1}" for i in range(len(where))]
+    else:
+        notes.append("No bird detected; identified the whole frame instead.")
+        crops, where = [full], [""]
+
+    preds, region_note = _classify(crops, k=3)
+    notes.append(region_note)
+
+    by_image = {}
+    for p in preds:
+        by_image.setdefault(str(p["file_name"]), []).append(p)
+    birds = []
+    for i, spot in enumerate(where):
+        guesses = sorted(by_image.get(str(i), []), key=lambda p: -p["score"])
+        birds.append({
+            "where": spot,
+            "guesses": [(_nice(p.get("common_name")), p.get("species", ""), float(p["score"]))
+                        for p in guesses],
+        })
+    return {"birds": birds, "notes": notes}
+
+
+def format_id_report(result):
+    lines = ["Bird ID (BioCLIP 2)", ""]
+    for n, bird in enumerate(result["birds"], 1):
+        label = f"Bird {n}" + (f" ({bird['where']})" if bird["where"] else "")
+        if len(result["birds"]) == 1:
+            label = "Bird" + (f" ({bird['where']})" if bird["where"] else "")
+        if not bird["guesses"]:
+            lines.append(f"  {label}: no answer")
+            continue
+        name, sci, score = bird["guesses"][0]
+        flag = "   (uncertain)" if score < ID_UNSURE_BELOW else ""
+        lines.append(f"  {label}: {name}  {score:.0%}{flag}")
+        lines.append(f"      {sci}")
+        others = ", ".join(f"{nm} {sc:.0%}" for nm, _s, sc in bird["guesses"][1:])
+        if others:
+            lines.append(f"      also possible: {others}")
+        lines.append("")
+    lines.extend(f"• {n}" for n in result["notes"])
+    return "\n".join(lines).rstrip()
+
+
 def format_grade_report(result):
     grade = round(result["grade"], 1)          # label matches the number shown
     label = next(text for low, text in GRADE_LABELS if grade >= low)
@@ -581,8 +746,9 @@ class ExifInspector(tk.Tk):
         self.photo = None
         self.tag_checks = []     # (CircleCheck, name, value) for every tag in the photo
         self._redraw_job = None
-        self._grading = False
-        self._grade_q = queue.Queue()   # results come back from the grading thread
+        self._busy = set()              # jobs running: "grade", "id"
+        self._job_q = queue.Queue()     # results come back from background jobs
+        self._sections = {}             # grade / ID reports shown under the EXIF lines
 
         # Bottom first so it always keeps its space; top gets the rest
         self._build_bottom()
@@ -644,19 +810,17 @@ class ExifInspector(tk.Tk):
         )
         self.output.pack(side="left", fill="both", expand=True)
         out_bar.configure(command=self.output.yview)
-        self.output.tag_configure("report", font="TkFixedFont")  # lines up the columns
+        for tag in ("grade", "id"):                              # lines up the columns
+            self.output.tag_configure(tag, font="TkFixedFont")
         self._add_text_menu(self.output)
 
-        for i in range(4):
+        buttons = [("Generate Output", self.generate), ("Grade Photo", self.grade),
+                   ("Identify Bird", self.identify), ("Copy All", self.copy_all),
+                   ("Clear All", self.clear_all)]
+        for i, (label, cmd) in enumerate(buttons):
             btns.columnconfigure(i, weight=1, uniform="b")
-        RoundButton(btns, "Generate Output", self.generate).grid(
-            row=0, column=0, sticky="ew", padx=(0, 4))
-        RoundButton(btns, "Grade Photo", self.grade).grid(
-            row=0, column=1, sticky="ew", padx=4)
-        RoundButton(btns, "Copy All", self.copy_all).grid(
-            row=0, column=2, sticky="ew", padx=4)
-        RoundButton(btns, "Clear All", self.clear_all).grid(
-            row=0, column=3, sticky="ew", padx=(4, 0))
+            pad = (0, 4) if i == 0 else (4, 0) if i == len(buttons) - 1 else 4
+            RoundButton(btns, label, cmd).grid(row=0, column=i, sticky="ew", padx=pad)
 
     # --- right-click menu and shortcuts for a text box ---
     def _add_text_menu(self, text):
@@ -804,53 +968,74 @@ class ExifInspector(tk.Tk):
             messagebox.showinfo("Generate Output", "Open a photograph first.")
             return
         lines = [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
+        self._sections = {}
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
 
-    # --- grading ---
+    # --- grading and identification (run in the background) ---
     def grade(self):
-        if not self.image_path:
-            messagebox.showinfo("Grade Photo", "Open a photograph first.")
-            return
-        if self._grading:
-            return
-        self._grading = True
-        self._set_report("Grading…  (the first time, the AI models download "
-                         "and this can take a few minutes)")
-        threading.Thread(target=self._grade_worker, args=(self.image_path,),
-                         daemon=True).start()
-        self.after(200, self._check_grade)
+        self._start_job("grade", "Grade Photo",
+                        lambda p: format_grade_report(grade_photo(p)),
+                        "Grading…  (the first time, the AI models download "
+                        "and this can take a few minutes)")
 
-    def _grade_worker(self, path):
+    def identify(self):
+        self._start_job("id", "Identify Bird",
+                        lambda p: format_id_report(identify_birds(p)),
+                        "Identifying…  (the first time, the BioCLIP 2 model downloads "
+                        "and this can take a few minutes)")
+
+    def _start_job(self, kind, title, work, waiting_text):
+        if not self.image_path:
+            messagebox.showinfo(title, "Open a photograph first.")
+            return
+        if kind in self._busy:
+            return
+        self._busy.add(kind)
+        self._set_section(kind, waiting_text)
+        threading.Thread(target=self._job_worker, args=(kind, work, self.image_path),
+                         daemon=True).start()
+        self.after(200, self._check_jobs)
+
+    def _job_worker(self, kind, work, path):
         # Runs in the background; never touches the window directly.
         try:
-            report = format_grade_report(grade_photo(path))
+            report = work(path)
         except ImportError as e:
-            report = (f"Grading packages not found ({e.name}).\n"
+            report = (f"Needed package not found ({e.name}).\n"
                       "Run the inspector with ~/venvs/exif-grader/bin/python")
         except Exception as e:
-            report = f"Grading failed: {type(e).__name__}: {e}"
-        self._grade_q.put((path, report))
+            report = f"{'Grading' if kind == 'grade' else 'Identification'} failed: " \
+                     f"{type(e).__name__}: {e}"
+        self._job_q.put((kind, path, report))
 
-    def _check_grade(self):
+    def _check_jobs(self):
         try:
-            path, report = self._grade_q.get_nowait()
+            while True:
+                kind, path, report = self._job_q.get_nowait()
+                self._busy.discard(kind)
+                if path == self.image_path:      # ignore if a new photo was opened
+                    self._set_section(kind, report)
         except queue.Empty:
-            self.after(200, self._check_grade)
-            return
-        self._grading = False
-        if path == self.image_path:          # ignore if a new photo was opened
-            self._set_report(report)
+            pass
+        if self._busy:
+            self.after(200, self._check_jobs)
 
-    def _set_report(self, text):
-        """Show the grade below the EXIF lines, replacing any earlier grade."""
+    def _set_section(self, kind, text):
+        """Show the grade and ID below the EXIF lines, each replacing its old copy."""
         out = self.output
-        if "report" in out.tag_names() and out.tag_ranges("report"):
-            out.delete(out.tag_ranges("report")[0], "end")
+        self._sections[kind] = text
+        for tag in ("grade", "id"):              # remove the old sections
+            ranges = out.tag_ranges(tag)
+            for i in range(len(ranges) - 2, -1, -2):
+                out.delete(ranges[i], ranges[i + 1])
         body = out.get("1.0", "end").rstrip()
         out.delete("1.0", "end")
         out.insert("1.0", body)
-        out.insert("end", ("\n\n" if body else "") + text, "report")
+        for tag in ("grade", "id"):              # grade first, then ID
+            if tag in self._sections:
+                gap = "\n\n" if out.get("1.0", "end").strip() else ""
+                out.insert("end", gap + self._sections[tag], tag)
         out.see("end")
 
     def copy_all(self):
@@ -864,6 +1049,7 @@ class ExifInspector(tk.Tk):
         for cb, _n, _v in self.tag_checks:
             cb.set(False)
         self.select_all.set(False)
+        self._sections = {}
         self.output.delete("1.0", "end")
 
 

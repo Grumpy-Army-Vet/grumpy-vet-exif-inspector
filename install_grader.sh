@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Grumpy Vet EXIF Inspector - photo grading setup
+# Grumpy Vet EXIF Inspector - photo grading and bird ID setup
 # Creates a private Python environment and installs the grading packages.
 # Works on macOS (python.org Python) and Linux (Zorin/Ubuntu).
 #
@@ -12,6 +12,26 @@ VENV="$HOME/venvs/exif-grader"
 PYTHON="${PYTHON:-python3}"
 
 echo "== Grumpy Vet EXIF Inspector: grading setup =="
+
+# --- 0. System tools: ExifTool everywhere; Tk and venv support on Linux ---
+if [ "$(uname)" = "Linux" ] && command -v apt >/dev/null 2>&1; then
+    NEED=""
+    "$PYTHON" -c "import tkinter" 2>/dev/null || NEED="$NEED python3-tk"
+    "$PYTHON" -m venv --help >/dev/null 2>&1 || NEED="$NEED python3-venv"
+    command -v exiftool >/dev/null 2>&1 || NEED="$NEED libimage-exiftool-perl"
+    if [ -n "$NEED" ]; then
+        echo "Installing system packages:$NEED (asks for your password)"
+        sudo apt update && sudo apt install -y $NEED
+    fi
+elif ! command -v exiftool >/dev/null 2>&1; then
+    if command -v brew >/dev/null 2>&1; then
+        echo "Installing ExifTool with Homebrew..."
+        brew install exiftool
+    else
+        echo "NOTE: ExifTool not found; install it from https://exiftool.org"
+    fi
+fi
+command -v exiftool >/dev/null 2>&1 && echo "ExifTool: $(exiftool -ver)"
 
 # --- 1. Check Python ---
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
@@ -57,10 +77,11 @@ install_group() {
     fi
 }
 
-install_group "basics"            numpy pillow pillow-heif opencv-python
+install_group "basics"            numpy pillow pillow-heif opencv-python truststore
 install_group "PyTorch"           torch torchvision
 install_group "bird detection"    ultralytics
 install_group "scoring models"    pyiqa
+install_group "bird ID"           pybioclip
 install_group "Spyder support"    spyder-kernels
 
 # --- 4. Check that everything imports ---
@@ -70,7 +91,7 @@ echo "== Checking installs =="
 import importlib
 checks = [("numpy", "numpy"), ("Pillow", "PIL"), ("pillow-heif", "pillow_heif"),
           ("OpenCV", "cv2"), ("PyTorch", "torch"), ("torchvision", "torchvision"),
-          ("ultralytics", "ultralytics"), ("pyiqa", "pyiqa"),
+          ("ultralytics", "ultralytics"), ("pyiqa", "pyiqa"), ("pybioclip", "bioclip"),
           ("spyder-kernels", "spyder_kernels"), ("Tkinter", "tkinter")]
 for label, mod in checks:
     try:
