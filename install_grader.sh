@@ -17,7 +17,9 @@ echo "== Grumpy Vet EXIF Inspector: grading setup =="
 if [ "$(uname)" = "Linux" ] && command -v apt >/dev/null 2>&1; then
     NEED=""
     "$PYTHON" -c "import tkinter" 2>/dev/null || NEED="$NEED python3-tk"
-    "$PYTHON" -m venv --help >/dev/null 2>&1 || NEED="$NEED python3-venv"
+    # "venv --help" works even when ensurepip is missing, so test ensurepip itself
+    "$PYTHON" -c "import ensurepip" 2>/dev/null || \
+        NEED="$NEED python$("$PYTHON" -c 'import sys;print(f"{sys.version_info[0]}.{sys.version_info[1]}")')-venv"
     command -v exiftool >/dev/null 2>&1 || NEED="$NEED libimage-exiftool-perl"
     if [ -n "$NEED" ]; then
         echo "Installing system packages:$NEED (asks for your password)"
@@ -47,6 +49,10 @@ if ! "$PYTHON" -c "import tkinter" 2>/dev/null; then
 fi
 
 # --- 2. Create the virtual environment ---
+if [ -d "$VENV" ] && [ ! -x "$VENV/bin/pip" ]; then
+    echo "Removing a half-built environment from an earlier failed run..."
+    rm -rf "$VENV"
+fi
 if [ -d "$VENV" ]; then
     echo "Environment already exists at $VENV - reusing it."
 else
@@ -54,7 +60,7 @@ else
     mkdir -p "$(dirname "$VENV")"
     if ! "$PYTHON" -m venv "$VENV"; then
         echo "ERROR: could not create the environment."
-        echo "  Linux fix: sudo apt install python3-venv"
+        echo "  Linux fix: sudo apt install python3-venv  (or python3.12-venv)"
         exit 1
     fi
 fi
