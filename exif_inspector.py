@@ -645,6 +645,7 @@ class ExifInspector(tk.Tk):
         self.output.pack(side="left", fill="both", expand=True)
         out_bar.configure(command=self.output.yview)
         self.output.tag_configure("report", font="TkFixedFont")  # lines up the columns
+        self._add_text_menu(self.output)
 
         for i in range(4):
             btns.columnconfigure(i, weight=1, uniform="b")
@@ -656,6 +657,63 @@ class ExifInspector(tk.Tk):
             row=0, column=2, sticky="ew", padx=4)
         RoundButton(btns, "Clear All", self.clear_all).grid(
             row=0, column=3, sticky="ew", padx=(4, 0))
+
+    # --- right-click menu and shortcuts for a text box ---
+    def _add_text_menu(self, text):
+        mac = self.tk.call("tk", "windowingsystem") == "aqua"
+        mod = "Command" if mac else "Control"
+        key = "Cmd" if mac else "Ctrl"
+
+        menu = tk.Menu(text, tearoff=0)
+        menu.add_command(label="Cut", accelerator=f"{key}+X",
+                         command=lambda: text.event_generate("<<Cut>>"))
+        menu.add_command(label="Copy", accelerator=f"{key}+C",
+                         command=lambda: text.event_generate("<<Copy>>"))
+        menu.add_command(label="Paste", accelerator=f"{key}+V",
+                         command=lambda: text.event_generate("<<Paste>>"))
+        menu.add_separator()
+        menu.add_command(label="Select All", accelerator=f"{key}+A",
+                         command=lambda: self._select_all(text))
+        menu.add_command(label="Copy All", command=self.copy_all)
+        menu.add_separator()
+        menu.add_command(label="Clear Text",
+                         command=lambda: text.delete("1.0", "end"))
+
+        def popup(event):
+            text.focus_set()
+            has_sel = bool(text.tag_ranges("sel"))
+            try:
+                has_clip = bool(self.clipboard_get())
+            except tk.TclError:
+                has_clip = False
+            has_text = bool(text.get("1.0", "end").strip())
+            menu.entryconfigure("Cut", state="normal" if has_sel else "disabled")
+            menu.entryconfigure("Copy", state="normal" if has_sel else "disabled")
+            menu.entryconfigure("Paste", state="normal" if has_clip else "disabled")
+            for item in ("Select All", "Copy All", "Clear Text"):
+                menu.entryconfigure(item, state="normal" if has_text else "disabled")
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
+        # Right-click is button 2 or 3 on a Mac (depends on the Tk version), plus
+        # Control-click; on Linux it's button 3 (button 2 is the middle button).
+        buttons = ["<Button-2>", "<Button-3>", "<Control-Button-1>"] if mac else ["<Button-3>"]
+        for b in buttons:
+            text.bind(b, popup)
+
+        # Select All: Tk's default on Linux is Ctrl+/, and Ctrl+A jumps to line start
+        for k in ("a", "A"):
+            text.bind(f"<{mod}-{k}>", lambda e: self._select_all(text))
+
+    @staticmethod
+    def _select_all(text):
+        text.tag_add("sel", "1.0", "end-1c")
+        text.mark_set("insert", "end-1c")
+        text.see("insert")
+        return "break"
 
     # --- tag checkbox list ---
     def _show_tag_placeholder(self, msg):
