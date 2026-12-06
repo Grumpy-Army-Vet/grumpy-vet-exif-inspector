@@ -13,6 +13,9 @@ import math
 import os
 import queue
 import threading
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import tkinter as tk
@@ -818,6 +821,21 @@ def format_grade_report(result):
     return "\n".join(lines)
 
 
+# ---------- Background worker processes ----------
+# Grading and bird ID each run in their own process. On a low-memory machine
+# the app ends the other job's process before starting one, and Linux gets
+# every byte back when a process exits -- no relying on garbage collection.
+def _run_grade(path):
+    return format_grade_report(grade_photo(path))
+
+
+def _run_id(path):
+    return format_id_report(identify_birds(path))
+
+
+_JOB_FUNCS = {"grade": _run_grade, "id": _run_id}
+
+
 # ---------- Main app ----------
 class ExifInspector(tk.Tk):
     def __init__(self):
@@ -838,6 +856,9 @@ class ExifInspector(tk.Tk):
         self._redraw_job = None
         self._busy = set()              # jobs running: "grade", "id"
         self._job_q = queue.Queue()     # results come back from background jobs
+        self._pools = {}                # one worker process per job type
+        self._pool_lock = threading.Lock()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._sections = {}             # grade / ID reports shown under the EXIF lines
 
         # Bottom first so it always keeps its space; top gets the rest
@@ -1065,17 +1086,15 @@ class ExifInspector(tk.Tk):
     # --- grading and identification (run in the background) ---
     def grade(self):
         self._start_job("grade", "Grade Photo",
-                        lambda p: format_grade_report(grade_photo(p)),
                         "Grading…  (the first time, the AI models download "
                         "and this can take a few minutes)")
 
     def identify(self):
         self._start_job("id", "Identify Bird",
-                        lambda p: format_id_report(identify_birds(p)),
                         "Identifying…  (the first time, the BioCLIP 2 model downloads "
                         "and this can take a few minutes)")
 
-    def _start_job(self, kind, title, work, waiting_text):
+    def _start_job(self, kind, title, waiting_text):
         if not self.image_path:
             messagebox.showinfo(title, "Open a photograph first.")
             return
@@ -1087,14 +1106,43 @@ class ExifInspector(tk.Tk):
             return
         self._busy.add(kind)
         self._set_section(kind, waiting_text)
-        threading.Thread(target=self._job_worker, args=(kind, work, self.image_path),
+        threading.Thread(target=self._job_worker, args=(kind, self.image_path),
                          daemon=True).start()
         self.after(200, self._check_jobs)
 
-    def _job_worker(self, kind, work, path):
-        # Runs in the background; never touches the window directly.
+    def _pool(self, kind):
+        """The worker process for this job type, ending the other one if RAM is tight."""
+        with self._pool_lock:
+            if _ram_gb() < LOW_MEMORY_GB:
+                for other in [k for k in self._pools if k != kind]:
+                    self._end_pool(other)
+            if kind not in self._pools:
+                self._pools[kind] = ProcessPoolExecutor(
+                    max_workers=1, mp_context=mp.get_context("spawn"))
+            return self._pools[kind]
+
+    def _end_pool(self, kind, wait=True):
+        pool = self._pools.pop(kind, None)
+        if pool is None:
+            return
+        procs = list(getattr(pool, "_processes", {}).values())
+        pool.shutdown(wait=False, cancel_futures=True)
+        for proc in procs:                 # make sure the memory really goes back
+            if proc.is_alive():
+                proc.terminate()
+            if wait:
+                proc.join(timeout=10)
+
+    def _job_worker(self, kind, path):
+        # Runs in a background thread; the heavy work happens in a worker process.
         try:
-            report = work(path)
+            report = self._pool(kind).submit(_JOB_FUNCS[kind], path).result()
+        except BrokenProcessPool:
+            with self._pool_lock:
+                self._end_pool(kind, wait=False)
+            report = (f"{'Grading' if kind == 'grade' else 'Identification'} stopped: "
+                      "the worker process was killed, most likely because the computer "
+                      "ran out of memory. Close other programs or add swap, then try again.")
         except ImportError as e:
             report = (f"Needed package not found ({e.name}).\n"
                       "Run the inspector with ~/venvs/exif-grader/bin/python")
@@ -1132,6 +1180,12 @@ class ExifInspector(tk.Tk):
                 out.insert("end", gap + self._sections[tag], tag)
         out.see("end")
 
+    def _on_close(self):
+        with self._pool_lock:
+            for kind in list(self._pools):
+                self._end_pool(kind, wait=False)
+        self.destroy()
+
     def copy_all(self):
         text = self.output.get("1.0", "end").strip()
         if text:
@@ -1148,4 +1202,5 @@ class ExifInspector(tk.Tk):
 
 
 if __name__ == "__main__":
+    mp.freeze_support()
     ExifInspector().mainloop()
