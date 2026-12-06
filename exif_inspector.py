@@ -336,6 +336,7 @@ SIZE_POINTS = [(0.002, 1), (0.01, 3), (0.03, 6), (0.08, 9),
                (0.40, 10), (0.70, 8), (1.00, 6)]
 
 WORK_SIZE = 2000                # long side, in pixels, used for measurements
+IQA_SIZE = 1024                 # long side fed to the AI scoring models
 BIRD_CLASS = 14                 # "bird" in the detection model's list
 BIRD_CONF = 0.25                # minimum detection confidence
 YOLO_WEIGHTS = "yolo11l-seg.pt" # bird finder/outliner (downloads on first use)
@@ -534,7 +535,14 @@ def grade_photo(path):
             look_bits.append(f"separation {ratio:.0f}x")
     try:
         import torchvision.transforms.functional as TF
-        tensor = TF.to_tensor(img).unsqueeze(0)
+        # The scoring models get a 1024-px copy. TOPIQ works on the image at
+        # whatever size it's given, and at 2000 px it needs ~1.7 GB more memory
+        # (measured) -- enough to get killed on a 7-8 GB machine. 1024 px also
+        # matches the size of the photos TOPIQ was trained on (KonIQ, 1024x768).
+        score_img = img.copy()
+        score_img.thumbnail((IQA_SIZE, IQA_SIZE), Image.LANCZOS)
+        tensor = TF.to_tensor(score_img).unsqueeze(0)
+        del score_img
         aes = _iqa_score("laion_aes", tensor)
         tq = _iqa_score("topiq_nr", tensor)
         look_parts += [_scale(aes, *AESTHETIC_RANGE), _scale(tq, *TOPIQ_RANGE)]
