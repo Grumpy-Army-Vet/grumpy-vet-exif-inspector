@@ -84,7 +84,13 @@ _EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "webp")
 IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 
+# Shown in the title bar and at the top of the log, so you always know
+# which code is running, whatever the file happens to be called.
+VERSION = "16"
+
+
 # ---------- Custom widgets ----------
+
 def rounded_rect(canvas, x1, y1, x2, y2, r, **kw):
     """Draw a rounded rectangle on a canvas using a smoothed polygon."""
     pts = [
@@ -893,7 +899,7 @@ _JOB_FUNCS = {"grade": _run_grade, "id": _run_id}
 class ExifInspector(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Grumpy Vet EXIF Inspector")
+        self.title(f"Grumpy Vet EXIF Inspector  v{VERSION}")
         self.configure(bg=BG)
 
         # Open large: about 85% of the screen, centered
@@ -1256,4 +1262,5 @@ class ExifInspector(tk.Tk):
 
 if __name__ == "__main__":
     mp.freeze_support()
+    print(f"Grumpy Vet EXIF Inspector v{VERSION} ({os.path.abspath(__file__)})", flush=True)
     ExifInspector().mainloop()
