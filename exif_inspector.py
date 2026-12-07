@@ -274,6 +274,31 @@ def _ifd(exif, tag):
         return {}
 
 
+def load_rgb(im):
+    """Upright, 8-bit sRGB copy of an opened image.
+
+    Lightroom often exports in Adobe RGB or ProPhoto RGB. Shown as if it were
+    sRGB, that looks flat and washed out, and it skews the exposure and look
+    scores. So if the file carries a color profile, convert to sRGB first.
+    """
+    icc = im.info.get("icc_profile")
+    img = ImageOps.exif_transpose(im)
+    if icc:
+        try:
+            import io
+            from PIL import ImageCms
+            src = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+            dst = ImageCms.createProfile("sRGB")
+            if img.mode not in ("RGB", "RGBA", "CMYK", "L"):
+                img = img.convert("RGB")
+            return ImageCms.profileToProfile(img, src, dst,
+                                             renderingIntent=ImageCms.Intent.PERCEPTUAL,
+                                             outputMode="RGB")
+        except Exception:
+            pass                       # bad or unusual profile: fall back below
+    return img.convert("RGB")
+
+
 def read_all_tags(path):
     """Every EXIF tag in the file, as a list of (key, name, value_text)."""
     with Image.open(path) as img:
@@ -453,7 +478,7 @@ def grade_photo(path):
 
     notes = []
     with Image.open(path) as im:
-        img = ImageOps.exif_transpose(im).convert("RGB")
+        img = load_rgb(im)
     img.thumbnail((WORK_SIZE, WORK_SIZE), Image.LANCZOS)
     arr = np.asarray(img)
     gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
@@ -733,7 +758,7 @@ def identify_birds(path):
     import numpy as np
 
     with Image.open(path) as im:
-        full = ImageOps.exif_transpose(im).convert("RGB")
+        full = load_rgb(im)
     small = full.copy()
     small.thumbnail((WORK_SIZE, WORK_SIZE), Image.LANCZOS)
     scale = full.width / small.width
@@ -1088,7 +1113,7 @@ class ExifInspector(tk.Tk):
             return
         try:
             with Image.open(path) as img:
-                img = ImageOps.exif_transpose(img).convert("RGB")
+                img = load_rgb(img)
                 img.thumbnail((2400, 2400), Image.LANCZOS)  # keeps resizing quick
         except Exception as e:
             messagebox.showerror("Open Photograph", f"Could not open image:\n{e}")
