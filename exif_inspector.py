@@ -64,6 +64,20 @@ TAG_FOCAL = 0x920A
 TAG_LENS_MODEL = 0xA434
 IFD_POINTERS = {TAG_EXIF_IFD, TAG_GPS_IFD, TAG_INTEROP_IFD}
 
+# TIFF keeps its file-layout tags in the same place as the camera tags. They
+# describe how the pixels are stored, not the photo, so they're hidden.
+FILE_STRUCTURE_TAGS = {
+    254, 255,                  # NewSubfileType, SubfileType
+    256, 257, 258, 259,        # ImageWidth, ImageLength, BitsPerSample, Compression
+    262, 266,                  # PhotometricInterpretation, FillOrder
+    273, 277, 278, 279,        # StripOffsets, SamplesPerPixel, RowsPerStrip, StripByteCounts
+    284, 317, 320,             # PlanarConfiguration, Predictor, ColorMap
+    322, 323, 324, 325,        # TileWidth, TileLength, TileOffsets, TileByteCounts
+    338, 339,                  # ExtraSamples, SampleFormat
+    513, 514,                  # embedded JPEG thumbnail pointers
+    700, 34377, 34675,         # XMP packet, Photoshop resources, ICC color profile
+}
+
 # File-dialog filter. Linux matches these case-sensitively, so list both
 # cases or camera files like _Z090001.JPG won't show up.
 _EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "webp")
@@ -278,6 +292,8 @@ def read_all_tags(path):
             for tid, raw in items:
                 if group == "main" and tid in IFD_POINTERS:
                     continue           # just pointers to the groups above
+                if group == "main" and tid in FILE_STRUCTURE_TAGS:
+                    continue           # TIFF storage details, not photo info
                 name = names.get(tid, f"Tag 0x{tid:04X}")
                 if group == "interop" and tid in (1, 2):
                     name = "Interop" + ("Index" if tid == 1 else "Version")
@@ -703,8 +719,12 @@ def _classify(crops, k=3):
 
 
 def _nice(name):
+    """Bird-name capitals: 'west indian woodpecker' -> 'West Indian Woodpecker'.
+    Only the first letter of each word, so 'Red-bellied' keeps its lowercase b."""
     name = (name or "").strip()
-    return name[:1].upper() + name[1:] if name else "(no common name)"
+    if not name:
+        return "(no common name)"
+    return " ".join(w[:1].upper() + w[1:] for w in name.split())
 
 
 def identify_birds(path):
