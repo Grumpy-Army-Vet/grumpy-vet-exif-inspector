@@ -86,7 +86,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "17"
+VERSION = "18"
 
 
 # ---------- Custom widgets ----------
@@ -322,7 +322,6 @@ def read_all_tags(path):
         ]
         tags, seen = [], set()
         for group, ifd, names in groups:
-            # alphabetical within each group so tags are easy to find
             items = sorted(ifd.items(),
                            key=lambda kv: names.get(kv[0], f"~{kv[0]:05d}").lower())
             for tid, raw in items:
@@ -347,6 +346,7 @@ def read_all_tags(path):
                 if len(text) > MAX_VALUE_LEN:
                     text = text[:MAX_VALUE_LEN] + "…"
                 tags.append((f"{group}:{tid}", name, text or "(empty)"))
+    tags.sort(key=lambda t: t[1].lower())      # one A-Z list across all groups
     return tags
 
 
