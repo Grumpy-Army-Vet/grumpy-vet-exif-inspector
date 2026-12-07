@@ -86,7 +86,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "16"
+VERSION = "17"
 
 
 # ---------- Custom widgets ----------
@@ -261,7 +261,12 @@ def format_value(v):
     if isinstance(v, str):
         return v.strip("\x00 ").strip()
     if isinstance(v, (tuple, list)):
-        return ", ".join(format_value(x) for x in v)
+        parts = [format_value(x) for x in v]
+        if v and all(isinstance(x, (str, bytes)) for x in v):
+            # Text fields padded with zero bytes (Lightroom does this in TIFFs)
+            # come back as ("PHILIP CZAJKOWSKI", "", "", ...): drop the blanks.
+            parts = [p for p in parts if p]
+        return ", ".join(parts)
     if isinstance(v, (int, float)) and not hasattr(v, "denominator"):
         return f"{v:g}" if isinstance(v, float) else str(v)
     if hasattr(v, "denominator"):        # IFDRational
