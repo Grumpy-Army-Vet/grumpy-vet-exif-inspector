@@ -1,2 +1,166 @@
-# grumpy-vet-exif-inspector
-A second opinion for your bird photos: EXIF data, an honest 1–10 grade, and the bird's name. Built by a grumpy Army vet and his feeder birds.
+# Grumpy Vet EXIF Inspector
+
+*Pull up a chair. Let's look at your bird photos together.*
+
+If you've ever come in from the feeder with three hundred frames of the same Blue Jay and wondered which ones are worth keeping, this little program is for you. Open a photo and it will:
+
+- **Show you the EXIF data**, meaning the camera, lens, shutter, aperture, ISO and date, in a clean A–Z list you can check off and copy.
+- **Grade the photo from 1 to 10** with an honest verdict, looking at the things a friend with a good eye would look at: is the bird sharp, is it exposed well, is it noisy, is it a good size in the frame, and does the picture *look* good.
+- **Tell you what bird it is**, with how sure it is and the next couple of likely candidates.
+
+It won't replace your own eye. It's a second opinion from a friend who doesn't get tired at frame 287.
+
+---
+
+## Who made this
+
+A retired Army vet in the Florida Panhandle, with a camera, a bird feeder and a long career of fixing other people's computers. The birds and I have an understanding: they get fed, I take their pictures.
+
+I built this with an AI as my power tool. I chose what to build and tested every board, and the AI cut the lumber. If you find a warped board, please tell me (see **Found a problem?** below).
+
+---
+
+## What you'll need
+
+- **A computer running Linux Mint, Zorin OS or Ubuntu** (anything built on Ubuntu 24.04), **or a Mac.**
+- **8 GB of memory works, and 16 GB is comfortable.** On 8 GB machines, see the note under **If you're short on memory**.
+- **About 10 GB of free disk space**, most of it for the AI models.
+- **An internet connection** for the first run. After that it works offline.
+- **No graphics card is needed.** It runs fine on an ordinary processor, just a little slower.
+
+---
+
+## Installing it
+
+Don't worry if you're not a "terminal person." You only need to type one line, and only once.
+
+1. **Download it.** At the top of this page, click the green **Code** button → **Download ZIP**, then unzip it wherever you like. (Terminal folks: `git clone` works too.)
+2. **Open a terminal in that folder.** On Mint: right-click inside the folder → **Open in Terminal**.
+3. **Type this and press Enter:**
+
+   ```
+   bash install_grader.sh
+   ```
+
+4. It will ask for your password once, to add a few system pieces. Then it downloads what it needs. Get a cup of coffee; it takes a few minutes.
+
+When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app menu and on your desktop. On a Mac, it's in your Applications folder.
+
+> **The first time you grade a photo or identify a bird,** it downloads its AI models, about 6 GB. Give it a few minutes that first time. After that, it's quick.
+
+---
+
+## Using it
+
+1. Click the icon to open the app.
+2. Click **Open Photograph** and pick a picture. JPEG works best; TIFF, PNG, HEIC and WebP work too.
+3. Check the EXIF items you want and click **Generate Output**.
+4. Click **Grade Photo** for the grade, and **Identify Bird** for the bird.
+5. **Copy All** puts the whole report on your clipboard, ready to paste into a caption or a note.
+
+### What the grades mean
+
+| Grade | Verdict |
+|---|---|
+| 9.0 and up | **Expert: frame it** |
+| 8.0 – 8.9 | **Advanced: a keeper** |
+| 6.5 – 7.9 | **Good enough for Facebook** |
+| 5.0 – 6.4 | **Meh: delete with mild regret** |
+| 3.5 – 4.9 | **Amateur: the bird deserved better** |
+| below 3.5 | **Put the camera down: doing more harm than good** |
+
+Don't take the low ones personally. We've all taken them. The birds forgive us, and so should you.
+
+---
+
+## Things worth knowing (the honest part)
+
+Every tool has its quirks. These are the ones I know about:
+
+- **Heavily denoised or tightly cropped photos can score low on sharpness** even when they look sharp to you. Lightroom's AI Denoise is very good at its job, and part of what it smooths away is the fine detail the sharpness check counts. If the grade says "soft" but your eye at 100% says "sharp," **trust your eye.**
+- **The bird ID considers every bird species on Earth** unless you tell it otherwise. Now and then it will suggest a cousin from another continent: a Tropical Mockingbird in Florida when it's really a Northern. To limit it to your area, make a text file at `~/.exif-grader/region_birds.txt` with one bird name per line (common or scientific names both work).
+- **TIFF files work, but JPEG is the better choice.** If your TIFFs look washed out, re-export them from Lightroom as **sRGB, 8-bit, with All Metadata**.
+- **Raw files (NEF, CR3 and the like) aren't supported.** Develop them in Lightroom or your favorite editor first, then grade the export.
+- **The title bar shows which version is running.** If something seems off, check that first. It's saved me more than once.
+
+### If you're short on memory
+
+On an 8 GB machine, the app takes turns: it puts the grading models away before identifying a bird, and the other way around. Switching costs a few seconds. If it ever closes suddenly, your computer probably ran out of memory, and adding swap space helps. On Mint or Zorin:
+
+```
+sudo swapoff /swapfile
+sudo fallocate -l 8G /swapfile
+sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+```
+
+---
+
+## Updating to a new version
+
+Download the newest copy from this page (or `git pull`), then run `bash install_grader.sh` again. It puts the new version in place and skips everything that's already installed. The title bar shows which version you're running.
+
+---
+
+## Uninstalling it
+
+No hard feelings. To remove it completely:
+
+```
+bash uninstall_grader.sh
+```
+
+It shows you exactly what it's going to remove (the app, its menu icon, the Python environment, and about 6 GB of AI models) and asks before deleting anything. Want to look first without changing anything? Add `--dry-run`.
+
+**It will never touch your photos or your project folder.**
+
+The installer also added a few small system packages that other programs might share, so the uninstaller asks before removing them, and the default is to keep them. If you're sure you want them gone:
+
+```
+sudo apt remove python3-tk python3.12-venv libimage-exiftool-perl
+sudo apt autoremove
+```
+
+---
+
+## If it won't start
+
+Look in `~/GrumpyVetEXIF/last-run.log`. The first line tells you which version ran, and the last lines usually tell you why it stopped. That file is the best thing to include if you ask for help.
+
+---
+
+## Found a problem? Have an idea?
+
+Please open an issue here on GitHub. A good report has:
+
+- what you did,
+- what you expected,
+- what happened instead,
+- the version from the title bar,
+- and `last-run.log` if it crashed.
+
+I spent years in QA, so I appreciate a good bug report more than I can say. A screenshot or short video helps a lot.
+
+---
+
+## Standing on the shoulders of others
+
+This little program leans on a lot of generous people's work:
+
+- **BioCLIP 2** (Imageomics Institute), which identifies the birds
+- **YOLO** (Ultralytics), which finds the bird in the frame
+- **pyiqa** (IQA-PyTorch), for the LAION aesthetic score and TOPIQ image quality
+- **PyTorch**, **Pillow**, **OpenCV**, **NumPy** and **Tkinter**, which hold it all together
+
+Thank you to all of them.
+
+---
+
+## License
+
+MIT License: use it, change it, share it. Just keep the notice with it.
+
+---
+
+*Go get some good light, be patient with the birds, and be patient with yourself.*
+
+*— Grumpy Army Vet*
