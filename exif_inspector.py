@@ -11,12 +11,24 @@ Run it with:  ~/venvs/exif-grader/bin/python exif_inspector.py
 
 import math
 import os
+import sys
 import queue
 import threading
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+
+# Windows starts the app with pythonw.exe (no console window), which leaves
+# stdout/stderr as None; any print, warning or progress bar would then crash
+# it. Send that output to a log file beside the app instead.
+if sys.stdout is None or sys.stderr is None:
+    _log = open(Path(__file__).with_name("last-run.log"), "a",
+                buffering=1, encoding="utf-8", errors="replace")
+    if sys.stdout is None:
+        sys.stdout = _log
+    if sys.stderr is None:
+        sys.stderr = _log
 
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -86,7 +98,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "18"
+VERSION = "19"
 
 
 # ---------- Custom widgets ----------
@@ -653,10 +665,28 @@ LOW_MEMORY_GB = 12
 
 
 def _ram_gb():
+    """Installed memory in GB (Linux, Mac and Windows)."""
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
     except (ValueError, OSError, AttributeError):
-        return 64.0                     # unknown: assume plenty
+        pass                            # Windows has no sysconf
+    try:
+        import ctypes
+
+        class MemStatus(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        m = MemStatus()
+        m.dwLength = ctypes.sizeof(MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return m.ullTotalPhys / 2**30
+    except Exception:
+        pass
+    return 64.0                         # unknown: assume plenty
 
 
 def _free_models(job):
@@ -1267,5 +1297,7 @@ class ExifInspector(tk.Tk):
 
 if __name__ == "__main__":
     mp.freeze_support()
+    if getattr(sys.stdout, "name", "").endswith("last-run.log"):
+        sys.stdout.truncate(0)          # pythonw: start each run with a fresh log
     print(f"Grumpy Vet EXIF Inspector v{VERSION} ({os.path.abspath(__file__)})", flush=True)
     ExifInspector().mainloop()
