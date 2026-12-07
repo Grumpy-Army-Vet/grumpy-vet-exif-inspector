@@ -14,7 +14,11 @@ It won't replace your own eye. It's a second opinion from a friend who doesn't g
 
 ## Who made this
 
-A retired Army vet in the Florida Panhandle, with a camera, a bird feeder and a long career of fixing other people's computers. The birds and I have an understanding: they get fed, I take their pictures.
+A retired Army vet in the Florida Panhandle, with a camera, a long lens and a long career of fixing other people's computers.
+
+Some days I photograph the regulars at my backyard feeder. The birds and I have an understanding: they get fed, I take their pictures. They're also my patient test subjects whenever I'm trying out new settings.
+
+But my favorite days are out in the wild, photographing our feathered friends in their natural glory, the way nature intended: in the marsh, along the tree line, on the wing.
 
 I built this with an AI as my power tool. I chose what to build and tested every board, and the AI cut the lumber. If you find a warped board, please tell me (see **Found a problem?** below).
 
