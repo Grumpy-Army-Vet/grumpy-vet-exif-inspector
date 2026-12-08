@@ -9,6 +9,7 @@ opencv-python, torch, torchvision, ultralytics, pyiqa and pybioclip
 Run it with:  ~/venvs/exif-grader/bin/python exif_inspector.py
 """
 
+import datetime
 import math
 import re
 import shutil
@@ -332,6 +333,105 @@ def decode_user_comment(raw):
             except UnicodeDecodeError:
                 pass
     return body.decode("utf-8", errors="replace").strip("\x00 ")
+
+
+TAG_LENS_MAKE = 0xA433
+OUTING_SUBFOLDERS = {"post process", "jpeg", "jpg", "nef", "raw", "export", "exports"}
+_DATE_IN_NAME = re.compile(r"\b\d{1,2}[-_.]\d{1,2}[-_.]\d{2,4}\b|\b\d{4}[-_.]\d{1,2}[-_.]\d{1,2}\b")
+
+
+def _tidy_brand(text):
+    """'NIKON CORPORATION' -> 'Nikon'; 'SIGMA' -> 'Sigma'; leaves mixed case alone."""
+    text = (text or "").strip()
+    first = text.split()[0] if text else ""
+    if first.isupper() and len(first) > 2:
+        return first.capitalize()
+    return first
+
+
+def _camera_and_lens(exif, sub):
+    make = (exif.get(TAG_MAKE) or "").strip()
+    model = (exif.get(TAG_MODEL) or "").strip()
+    brand = _tidy_brand(make)
+    if brand and model.upper().startswith(brand.upper()):
+        model = model[len(brand):].strip()             # "NIKON Z 9" -> "Z 9"
+    camera = f"{brand} {model}".strip()
+
+    lens = sub.get(TAG_LENS_MODEL) or ""
+    lens = (lens if isinstance(lens, str) else format_value(lens)).strip()
+    lbrand = _tidy_brand(sub.get(TAG_LENS_MAKE) or "")
+    if lens and lbrand and not lens.upper().startswith(lbrand.upper()):
+        lens = f"{lbrand} {lens}"
+    return camera, lens
+
+
+def place_from_path(path):
+    """'.../Ft Pickens 12-08-2026/POST PROCESS/x.jpg' -> 'Ft Pickens'.
+
+    Uses the outing folder (skipping NEF / JPEG / POST PROCESS), or failing
+    that the file name, but only when it carries a date the way Phil names
+    outings, so a plain 'Pictures' folder isn't mistaken for a place."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(folder).lower() in OUTING_SUBFOLDERS:
+        folder = os.path.dirname(folder)
+    candidates = [os.path.basename(folder),
+                  re.sub(r"\s+-\s+\d+(-\d+)?$", "", os.path.splitext(os.path.basename(path))[0])]
+    for name in candidates:
+        if _DATE_IN_NAME.search(name):
+            place = _DATE_IN_NAME.sub("", name)
+            place = re.sub(r"[\s_\-–,]+$", "", re.sub(r"^[\s_\-–,]+", "", place))
+            place = re.sub(r"\s{2,}", " ", place)
+            if place:
+                return place
+    return ""
+
+
+def build_caption(path, birds):
+    """The caption bird groups ask for: names, place and date, then the gear."""
+    with Image.open(path) as img:
+        exif = img.getexif()
+        sub = _ifd(exif, TAG_EXIF_IFD)
+    lines = []
+    commons = list(dict.fromkeys(c for c, _l in birds if c))
+    latins = list(dict.fromkeys(l for _c, l in birds if l))
+    if commons and latins and len(commons) == len(latins):
+        lines.append(", ".join(f"{c} ({l})" for c, l in zip(commons, latins)))
+    elif commons or latins:
+        lines.append(", ".join(commons or latins))
+
+    when = ""
+    stamp = sub.get(TAG_DATETIME_ORIG) or exif.get(TAG_DATETIME)
+    if stamp:
+        try:
+            d = datetime.datetime.strptime(str(stamp)[:10], "%Y:%m:%d")
+            when = f"{d:%B} {d.day}, {d.year}"
+        except ValueError:
+            pass
+    place = place_from_path(path)
+    where_when = " — ".join(x for x in (place, when) if x)
+    if where_when:
+        lines.append(where_when)
+
+    camera, lens = _camera_and_lens(exif, sub)
+    gear = [camera, lens]
+    focal = _num(sub.get(TAG_FOCAL))
+    if focal:
+        gear.append(f"{focal:g}mm")
+    fnum = _num(sub.get(TAG_FNUMBER))
+    if fnum:
+        gear.append(f"f/{fnum:g}")
+    shutter = format_shutter(sub.get(TAG_EXPOSURE))
+    if shutter:
+        gear.append(shutter.replace(" sec", " s"))
+    iso = sub.get(TAG_ISO)
+    if isinstance(iso, (tuple, list)):
+        iso = iso[0] if iso else None
+    if iso:
+        gear.append(f"ISO {iso}")
+    gear = [g for g in gear if g]
+    if gear:
+        lines.append(" · ".join(gear))
+    return "\n".join(lines)
 
 
 def read_saved_line(path):
@@ -1029,6 +1129,8 @@ class ExifInspector(tk.Tk):
         self.save_status = tk.Label(save_row, text="", bg=BG, fg=TEXT, font=FONT)
         RoundButton(save_row, "Save to Photo", self.save_to_photo,
                     width=170).pack(side="right")
+        RoundButton(save_row, "Copy Caption", self.copy_caption,
+                    width=170).pack(side="right", padx=(0, 8))
         self.save_status.pack(side="right", padx=(0, 10))
 
         # Output box with its own vertical scrollbar
@@ -1044,7 +1146,7 @@ class ExifInspector(tk.Tk):
         )
         self.output.pack(side="left", fill="both", expand=True)
         out_bar.configure(command=self.output.yview)
-        for tag in ("grade", "id"):                              # lines up the columns
+        for tag in ("grade", "id", "caption"):                   # lines up the columns
             self.output.tag_configure(tag, font="TkFixedFont")
         self._add_text_menu(self.output)
 
@@ -1303,14 +1405,14 @@ class ExifInspector(tk.Tk):
         """Show the grade and ID below the EXIF lines, each replacing its old copy."""
         out = self.output
         self._sections[kind] = text
-        for tag in ("grade", "id"):              # remove the old sections
+        for tag in ("grade", "id", "caption"):   # remove the old sections
             ranges = out.tag_ranges(tag)
             for i in range(len(ranges) - 2, -1, -2):
                 out.delete(ranges[i], ranges[i + 1])
         body = out.get("1.0", "end").rstrip()
         out.delete("1.0", "end")
         out.insert("1.0", body)
-        for tag in ("grade", "id"):              # grade first, then ID
+        for tag in ("grade", "id", "caption"):   # grade, then ID, then caption
             if tag in self._sections:
                 gap = "\n\n" if out.get("1.0", "end").strip() else ""
                 out.insert("end", gap + self._sections[tag], tag)
@@ -1378,6 +1480,33 @@ class ExifInspector(tk.Tk):
             return
         self.save_status.config(text="Saved ✓")
         print(f"Saved to {os.path.basename(self.image_path)}: {line}", flush=True)
+
+    def copy_caption(self):
+        """Names, place and date, and gear, ready to paste into a bird group."""
+        if not self.image_path:
+            messagebox.showinfo("Copy Caption", "Open a photograph first.")
+            return
+        birds = self._results.get("id", {}).get("birds", [])
+        if not birds:                         # fall back to what Save to Photo stored
+            saved = read_saved_line(self.image_path)
+            c = re.search(r"Bird:\s*([^;]+)", saved)
+            l = re.search(r"Latin:\s*([^;]+)", saved)
+            cs = [x.strip() for x in c.group(1).split(",")] if c else []
+            ls = [x.strip() for x in l.group(1).split(",")] if l else []
+            if cs or ls:
+                n = max(len(cs), len(ls))
+                birds = [((cs + [None] * n)[i], (ls + [None] * n)[i]) for i in range(n)]
+        try:
+            caption = build_caption(self.image_path, birds)
+        except Exception as e:
+            messagebox.showerror("Copy Caption", f"Couldn't build the caption: {e}")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(caption)
+        self.update()
+        self._set_section("caption", "Caption (copied):\n" + caption)
+        self.save_status.config(text="Caption copied" if birds else
+                                "Copied (no bird yet: Identify first)")
 
     def copy_all(self):
         text = self.output.get("1.0", "end").strip()

@@ -78,6 +78,18 @@ Then finding your best shots is one line in a terminal. For example, every ospre
 exiftool -q -r -ext jpg -if '$UserComment =~ /Bird: [^;]*osprey/i and $UserComment =~ /Grade: ([\d.]+)/ and $$1 >= 8' -p '$Directory/$FileName' /path/to/your/photos
 ```
 
+### A caption for your bird groups
+
+**Copy Caption** puts the details many bird groups ask for on your clipboard, ready to paste:
+
+```
+Brown Pelican (Pelecanus occidentalis)
+Ft Pickens — February 22, 2024
+Nikon Z 9 · Nikon NIKKOR Z 180-600mm f/5.6-6.3 VR · 550mm · f/8 · 1/6400 s · ISO 800
+```
+
+The bird comes from **Identify Bird** (or from a photo you saved earlier), the date is the day you took it, and the place comes from the outing's folder name, like `Ft Pickens 12-08-2026`, with the date taken off. If your folders aren't named that way, the caption just leaves the place out.
+
 ### What the grades mean
 
 | Grade | Verdict |
