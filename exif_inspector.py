@@ -98,7 +98,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "19"
+VERSION = "20"
 
 
 # ---------- Custom widgets ----------
