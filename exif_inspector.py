@@ -86,7 +86,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "18"
+VERSION = "19"
 
 
 # ---------- Custom widgets ----------
@@ -1131,6 +1131,8 @@ class ExifInspector(tk.Tk):
             return
         self.image_path = path
         self.src_img = img
+        # Say which photo this is: in the title bar, and atop the output
+        self.title(f"Grumpy Vet EXIF Inspector  v{VERSION}  ·  {os.path.basename(path)}")
         self._redraw()
         try:
             self._load_tag_checks(read_all_tags(path))
@@ -1142,7 +1144,9 @@ class ExifInspector(tk.Tk):
         if not self.image_path:
             messagebox.showinfo("Generate Output", "Open a photograph first.")
             return
-        lines = [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
+        lines = [f"File: {os.path.basename(self.image_path)}",
+                 f"Folder: {os.path.dirname(self.image_path)}", ""]
+        lines += [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
         self._sections = {}
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
