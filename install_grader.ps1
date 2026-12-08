@@ -55,6 +55,30 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+# --- 1b. ExifTool (Save to Photo uses it to write into the JPEG) ---
+function Test-ExifTool {
+    if (Get-Command exiftool -ErrorAction SilentlyContinue) { return $true }
+    foreach ($d in "$env:LOCALAPPDATA\Programs\ExifTool", "$env:ProgramFiles\ExifTool") {
+        if (Test-Path (Join-Path $d "exiftool.exe")) { return $true }
+    }
+    return $false
+}
+if (Test-ExifTool) {
+    Write-Host "ExifTool found."
+} elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+    Write-Host "Installing ExifTool (needed for Save to Photo)..."
+    winget install --id OliverBetz.ExifTool -e --scope user `
+        --accept-package-agreements --accept-source-agreements
+    if (-not (Test-ExifTool)) {
+        Write-Host "NOTE: ExifTool didn't install. Everything else works; for Save to Photo,"
+        Write-Host "get it from https://oliverbetz.de/pages/Artikel/ExifTool-for-Windows"
+    }
+} else {
+    Write-Host "NOTE: ExifTool isn't installed and winget isn't available."
+    Write-Host "Everything else works; for Save to Photo, get ExifTool from"
+    Write-Host "https://oliverbetz.de/pages/Artikel/ExifTool-for-Windows"
+}
+
 # --- 2. Create the virtual environment (remove a half-built one first) ---
 $Py  = Join-Path $Venv "Scripts\python.exe"
 $Pyw = Join-Path $Venv "Scripts\pythonw.exe"

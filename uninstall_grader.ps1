@@ -56,5 +56,6 @@ if (-not $targets) {
 Write-Host ""
 Write-Host "Python itself was left in place, since other programs may use it."
 Write-Host "To remove it too: Settings > Apps > Installed apps > Python 3.12 > Uninstall."
+Write-Host "ExifTool was also left in place. To remove it: winget uninstall OliverBetz.ExifTool"
 Write-Host "Done. Your photos and exif_inspector files were not touched."
 if (-not $Yes) { Read-Host "Press Enter to close" }

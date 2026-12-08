@@ -55,6 +55,7 @@ When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app
 1. Download the ZIP as above and unzip it.
 2. Double-click **`install_windows.cmd`**. If Windows warns that it "protected your PC," click **More info → Run anyway**.
 3. If you don't have Python 3.12, it offers to install it for you.
+4. It also installs ExifTool, the little program that does the writing for **Save to Photo**.
 
 When it's done, **Grumpy Vet EXIF Inspector** is in your Start menu and on your desktop. To remove it, double-click **`uninstall_windows.cmd`**.
 

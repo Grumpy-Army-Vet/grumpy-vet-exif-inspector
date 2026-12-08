@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "20"
+VERSION = "21"
 
 
 # ---------- Custom widgets ----------
@@ -800,6 +800,20 @@ BIRD_CACHE = MODEL_DIR / "bioclip_birds.pt"   # birds-only species list, built o
 LOW_MEMORY_GB = 12
 
 
+def find_exiftool():
+    """Locate ExifTool. On Windows a shortcut started before the install
+    may not see the new PATH yet, so also look where the installer puts it."""
+    found = shutil.which("exiftool")
+    if found or os.name != "nt":
+        return found
+    for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")):
+        for sub in (r"Programs\ExifTool", "ExifTool"):
+            exe = os.path.join(base, sub, "exiftool.exe")
+            if base and os.path.isfile(exe):
+                return exe
+    return None
+
+
 def _ram_gb():
     """Installed memory in GB (Linux, Mac and Windows)."""
     try:
@@ -1459,12 +1473,13 @@ class ExifInspector(tk.Tk):
         if not self.image_path:
             messagebox.showinfo("Save to Photo", "Open a photograph first.")
             return
-        exiftool = shutil.which("exiftool")
+        exiftool = find_exiftool()
         if not exiftool:
             messagebox.showerror("Save to Photo",
                                  "ExifTool isn't installed, and it does the writing.\n"
                                  "Linux: sudo apt install libimage-exiftool-perl\n"
-                                 "Mac: brew install exiftool")
+                                 "Mac: brew install exiftool\n"
+                                 "Windows: winget install -e --id OliverBetz.ExifTool")
             return
         grade = self._results.get("grade", {}).get("grade")
         birds = self._results.get("id", {}).get("birds", [])
@@ -1499,7 +1514,8 @@ class ExifInspector(tk.Tk):
             cmd += [f"-XMP-dc:Subject-={word}", f"-XMP-dc:Subject+={word}"]
         cmd.append(self.image_path)
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception as e:
             messagebox.showerror("Save to Photo", f"ExifTool didn't run: {e}")
             return
