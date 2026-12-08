@@ -62,6 +62,22 @@ When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app
 4. Click **Grade Photo** for the grade, and **Identify Bird** for the bird.
 5. **Copy All** puts the whole report on your clipboard, ready to paste into a caption or a note.
 
+### Saving the results into the photo
+
+Once you've graded and identified a photo, click **Save to Photo**. It writes one line into the photo's metadata:
+
+```
+Grade: 9.2; Bird: Brown Pelican; Latin: Pelecanus occidentalis; Raw: Pelican - 144.NEF
+```
+
+and adds the bird's names as keywords. Paste the raw file name from Lightroom into the **Raw file** box first if you want it recorded. It's written with ExifTool, so **your picture isn't re-compressed**: the pixels, the color profile and Lightroom's own metadata stay exactly as they were. The next time you open that photo, the app shows "Saved earlier" and fills the raw file name back in.
+
+Then finding your best shots is one line in a terminal. For example, every osprey graded 8 or better, anywhere under a folder:
+
+```
+exiftool -q -r -ext jpg -if '$UserComment =~ /Bird: [^;]*osprey/i and $UserComment =~ /Grade: ([\d.]+)/ and $$1 >= 8' -p '$Directory/$FileName' /path/to/your/photos
+```
+
 ### What the grades mean
 
 | Grade | Verdict |
