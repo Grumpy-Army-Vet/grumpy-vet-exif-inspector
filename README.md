@@ -2,13 +2,22 @@
 
 *Pull up a chair. Let's look at your bird photos together.*
 
+![Three Snowy Egrets on the wing, with their caption ready to paste](screenshots/mac-snowy-egrets.jpg)
+
 If you've ever come in from the feeder with three hundred frames of the same Blue Jay and wondered which ones are worth keeping, this little program is for you. Open a photo and it will:
 
 - **Show you the EXIF data**, meaning the camera, lens, shutter, aperture, ISO and date, in a clean A–Z list you can check off and copy.
 - **Grade the photo from 1 to 10** with an honest verdict, looking at the things a friend with a good eye would look at: is the bird sharp, is it exposed well, is it noisy, is it a good size in the frame, and does the picture *look* good.
 - **Tell you what bird it is**, with how sure it is and the next couple of likely candidates.
+- **Save the grade and the bird's name into the photo** and write you a caption, ready to paste into your bird group.
 
 It won't replace your own eye. It's a second opinion from a friend who doesn't get tired at frame 287.
+
+### What it looks like
+
+The picture at the top is the Mac: three Snowy Egrets from the Dauphin Island ferry landing, already saved and captioned. Here's the same program on Linux (Zorin OS), with a Tufted Titmouse at the feeder who graded a 9.4:
+
+![A Tufted Titmouse graded and captioned on Zorin OS](screenshots/zorin-tufted-titmouse.jpg)
 
 ---
 
