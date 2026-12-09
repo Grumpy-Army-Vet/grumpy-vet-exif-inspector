@@ -90,7 +90,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "20"
+VERSION = "20.1"
 
 
 # ---------- Custom widgets ----------
@@ -788,6 +788,19 @@ BIRD_CACHE = MODEL_DIR / "bioclip_birds.pt"   # birds-only species list, built o
 LOW_MEMORY_GB = 12
 
 
+def find_exiftool():
+    """Locate ExifTool. Apps started from the Dock or a desktop icon get a
+    bare-bones PATH, so also look where Homebrew and the installers put it."""
+    found = shutil.which("exiftool")
+    if found:
+        return found
+    for exe in ("/opt/homebrew/bin/exiftool", "/usr/local/bin/exiftool",
+                "/opt/local/bin/exiftool", "/usr/bin/exiftool"):
+        if os.path.isfile(exe) and os.access(exe, os.X_OK):
+            return exe
+    return None
+
+
 def _ram_gb():
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
@@ -1429,7 +1442,7 @@ class ExifInspector(tk.Tk):
         if not self.image_path:
             messagebox.showinfo("Save to Photo", "Open a photograph first.")
             return
-        exiftool = shutil.which("exiftool")
+        exiftool = find_exiftool()
         if not exiftool:
             messagebox.showerror("Save to Photo",
                                  "ExifTool isn't installed, and it does the writing.\n"
