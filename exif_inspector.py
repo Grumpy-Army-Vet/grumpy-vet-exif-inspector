@@ -801,16 +801,23 @@ LOW_MEMORY_GB = 12
 
 
 def find_exiftool():
-    """Locate ExifTool. On Windows a shortcut started before the install
-    may not see the new PATH yet, so also look where the installer puts it."""
+    """Locate ExifTool. Apps started from the Dock, a desktop icon or a
+    Start-menu shortcut may not see the full PATH, so also look where
+    Homebrew and the installers put it."""
     found = shutil.which("exiftool")
-    if found or os.name != "nt":
+    if found:
         return found
-    for base in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")):
-        for sub in (r"Programs\ExifTool", "ExifTool"):
-            exe = os.path.join(base, sub, "exiftool.exe")
-            if base and os.path.isfile(exe):
-                return exe
+    if os.name == "nt":
+        places = [os.path.join(b, sub, "exiftool.exe")
+                  for b in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")) if b
+                  for sub in (r"Programs\ExifTool", "ExifTool")]
+    else:
+        places = ["/opt/homebrew/bin/exiftool", "/usr/local/bin/exiftool",
+                  "/opt/local/bin/exiftool", "/usr/bin/exiftool"]
+    for exe in places:
+        if os.path.isfile(exe) and os.access(exe, os.X_OK):
+            return exe
+    return None
     return None
 
 
