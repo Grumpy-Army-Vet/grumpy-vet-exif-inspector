@@ -16,11 +16,25 @@ $Failed = @()
 Write-Host "== Grumpy Vet EXIF Inspector: Windows setup =="
 
 # --- 1. Find a Python the AI packages support (3.12 or 3.13) ---
+function Update-SessionPath {
+    # A fresh winget install only changes PATH for windows opened later,
+    # so pull the current PATH from the registry into this session.
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
+                [Environment]::GetEnvironmentVariable("Path", "User")
+}
+
 function Find-Python {
     foreach ($v in "3.12", "3.13") {
         if (Get-Command py -ErrorAction SilentlyContinue) {
             $exe = & py "-$v" -c "import sys;print(sys.executable)" 2>$null
             if ($LASTEXITCODE -eq 0 -and $exe) { return $exe.Trim() }
+        }
+    }
+    # Look where the python.org / winget installers put it, PATH or not.
+    foreach ($d in "Python312", "Python313") {
+        foreach ($base in "$env:LOCALAPPDATA\Programs\Python", "$env:ProgramFiles") {
+            $exe = Join-Path (Join-Path $base $d) "python.exe"
+            if (Test-Path $exe) { return $exe }
         }
     }
     return $null
@@ -35,6 +49,7 @@ if (-not $Python) {
         if ($ans -eq "" -or $ans -match "^[Yy]") {
             winget install --id Python.Python.3.12 -e --scope user `
                 --accept-package-agreements --accept-source-agreements
+            Update-SessionPath
             $Python = Find-Python
         }
     }
@@ -69,6 +84,7 @@ if (Test-ExifTool) {
     Write-Host "Installing ExifTool (needed for Save to Photo)..."
     winget install --id OliverBetz.ExifTool -e --scope user `
         --accept-package-agreements --accept-source-agreements
+    Update-SessionPath
     if (-not (Test-ExifTool)) {
         Write-Host "NOTE: ExifTool didn't install. Everything else works; for Save to Photo,"
         Write-Host "get it from https://oliverbetz.de/pages/Artikel/ExifTool-for-Windows"

@@ -53,7 +53,7 @@ When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app
 ### On Windows (new, still being tested)
 
 1. Download the ZIP as above and unzip it.
-2. Double-click **`install_windows.cmd`**. If Windows warns that it "protected your PC," click **More info → Run anyway**.
+2. In the unzipped folder, double-click **`install_windows`**. Windows hides the ending, so pick the one whose **Type** says **Windows Command Script** (leave the PowerShell script alone, it gets run for you). If Windows warns that it "protected your PC," click **More info → Run anyway**.
 3. If you don't have Python 3.12, it offers to install it for you.
 4. It also installs ExifTool, the little program that does the writing for **Save to Photo**.
 
