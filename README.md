@@ -54,8 +54,8 @@ When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app
 
 1. Download the ZIP as above and unzip it.
 2. In the unzipped folder, double-click **`install_windows`**. Windows hides the ending, so pick the one whose **Type** says **Windows Command Script** (leave the PowerShell script alone, it gets run for you). If Windows warns that it "protected your PC," click **More info → Run anyway**.
-3. If you don't have Python 3.12, it offers to install it for you.
-4. It also installs ExifTool, the little program that does the writing for **Save to Photo**.
+3. If you don't have Python 3.12, it offers to install it for you. (If you'd rather install Python yourself, get **3.12** from python.org, not the newest version: the AI parts don't support the newest one yet.)
+4. It also installs ExifTool (the little program that does the writing for **Save to Photo**) and the Microsoft Visual C++ runtime the AI parts need. Windows may ask permission for that one; click **Yes**.
 
 When it's done, **Grumpy Vet EXIF Inspector** is in your Start menu and on your desktop. To remove it, double-click **`uninstall_windows.cmd`**.
 

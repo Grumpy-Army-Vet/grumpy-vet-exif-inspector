@@ -70,6 +70,23 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+# --- 1a. Microsoft Visual C++ runtime (PyTorch won't load without it) ---
+$sys32 = Join-Path $env:WINDIR "System32"
+$vcOk = (Test-Path (Join-Path $sys32 "vcruntime140.dll")) -and
+        (Test-Path (Join-Path $sys32 "vcruntime140_1.dll")) -and
+        (Test-Path (Join-Path $sys32 "msvcp140.dll"))
+if ($vcOk) {
+    Write-Host "Microsoft Visual C++ runtime found."
+} elseif (Get-Command winget -ErrorAction SilentlyContinue) {
+    Write-Host "Installing the Microsoft Visual C++ runtime (PyTorch needs it)."
+    Write-Host "Windows may ask for permission; click Yes."
+    winget install --id Microsoft.VCRedist.2015+.x64 -e `
+        --accept-package-agreements --accept-source-agreements
+} else {
+    Write-Host "NOTE: please install the Microsoft Visual C++ runtime first:"
+    Write-Host "  https://aka.ms/vs/17/release/vc_redist.x64.exe"
+}
+
 # --- 1b. ExifTool (Save to Photo uses it to write into the JPEG) ---
 function Test-ExifTool {
     if (Get-Command exiftool -ErrorAction SilentlyContinue) { return $true }
@@ -142,6 +159,7 @@ Write-Host ""
 Write-Host "== Checking installs =="
 $check = @'
 import importlib
+bad = False
 for label, mod in [("numpy","numpy"), ("Pillow","PIL"), ("pillow-heif","pillow_heif"),
                    ("OpenCV","cv2"), ("PyTorch","torch"), ("torchvision","torchvision"),
                    ("ultralytics","ultralytics"), ("pyiqa","pyiqa"), ("pybioclip","bioclip"),
@@ -151,11 +169,15 @@ for label, mod in [("numpy","numpy"), ("Pillow","PIL"), ("pillow-heif","pillow_h
         print(f"  OK       {label:15} {getattr(m, '__version__', '')}")
     except Exception as e:
         print(f"  MISSING  {label:15} ({type(e).__name__}: {e})")
+        bad = True
+import sys
+sys.exit(1 if bad else 0)
 '@
 # (Windows PowerShell 5.1 mangles quotes in arguments, so run it from a file)
 $tmp = Join-Path $env:TEMP "gve_check.py"
 Set-Content -Path $tmp -Value $check -Encoding ASCII
 & $Py $tmp
+if ($LASTEXITCODE -ne 0) { $Failed += "import check (see MISSING lines above)" }
 Remove-Item $tmp -ErrorAction SilentlyContinue
 
 # --- 5. Install the app, icon and shortcuts ---
