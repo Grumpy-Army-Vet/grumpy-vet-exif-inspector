@@ -96,13 +96,13 @@ FILE_STRUCTURE_TAGS = {
 
 # File-dialog filter. Linux matches these case-sensitively, so list both
 # cases or camera files like _Z090001.JPG won't show up.
-_EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "webp")
+_EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "hif", "webp")
 IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "22.1"
+VERSION = "22.2"
 
 
 # ---------- Custom widgets ----------
@@ -301,13 +301,63 @@ def _ifd(exif, tag):
         return {}
 
 
+def _hlg_to_srgb(path):
+    """Nikon Z8/Z9 .HIF (10-bit HLG, BT.2020) -> 8-bit sRGB PIL image.
+
+    Read straight, HLG looks dark, flat and purple-tinted, which also drags
+    the grade down. This follows the standard HLG display chain (ITU-R
+    BT.2100 at 1000 nits, HDR reference white at SDR white per BT.2408),
+    converts BT.2020 color to sRGB, and rolls off the brightest highlights
+    gently instead of clipping them. Done in strips so a 45 MP file stays
+    quick and light on memory."""
+    import numpy as np
+    import pillow_heif
+    heif = pillow_heif.open_heif(path, convert_hdr_to_8bit=False)
+    src = np.asarray(heif)                    # RGB;16, 10-bit values scaled up
+    # HLG signal -> scene light, as a lookup on the 16-bit code values
+    v = np.arange(65536, dtype=np.float64) / 65535.0
+    a, b, c = 0.17883277, 0.28466892, 0.55991073
+    eotf = np.where(v <= 0.5, v * v / 3.0,
+                    (np.exp((v - c) / a) + b) / 12.0).astype(np.float32)
+    # linear light -> sRGB 8-bit, as a lookup on 16-bit linear
+    lin = np.arange(65536, dtype=np.float64) / 65535.0
+    srgb = np.where(lin <= 0.0031308, 12.92 * lin,
+                    1.055 * np.power(lin, 1 / 2.4) - 0.055)
+    to8 = np.clip(srgb * 255 + 0.5, 0, 255).astype(np.uint8)
+    m = np.array([[1.6605, -0.5876, -0.0728],          # BT.2020 -> BT.709
+                  [-0.1246, 1.1329, -0.0083],
+                  [-0.0182, -0.1006, 1.1187]], np.float32).T
+    k = 4.0                                              # highlight roll-off
+    out = np.empty(src.shape, np.uint8)
+    for y in range(0, src.shape[0], 512):
+        e = eotf[src[y:y + 512]]
+        lum = e[..., 0] * 0.2627 + e[..., 1] * 0.6780 + e[..., 2] * 0.0593
+        d = e * (np.power(np.maximum(lum, 1e-6), 0.2) * (1000 / 203.0))[..., None]
+        d = np.maximum(d @ m, 0)
+        d = d / (1 + d / k) * (1 + 1 / k)
+        out[y:y + 512] = to8[(np.minimum(d, 1.0) * 65535).astype(np.uint16)]
+    return Image.fromarray(out, "RGB")
+
+
+def _is_hlg(im):
+    nclx = im.info.get("nclx_profile") or {}
+    return getattr(im, "format", "") in ("HEIF", "AVIF") and \
+        nclx.get("transfer_characteristics") == 18
+
+
 def load_rgb(im):
     """Upright, 8-bit sRGB copy of an opened image.
 
     Lightroom often exports in Adobe RGB or ProPhoto RGB. Shown as if it were
     sRGB, that looks flat and washed out, and it skews the exposure and look
     scores. So if the file carries a color profile, convert to sRGB first.
+    Nikon .HIF files are HDR (HLG) and get tone-mapped to sRGB instead.
     """
+    if _is_hlg(im) and getattr(im, "filename", None):
+        try:
+            return _hlg_to_srgb(im.filename)
+        except Exception:
+            pass                       # fall back to the plain 8-bit read
     icc = im.info.get("icc_profile")
     img = ImageOps.exif_transpose(im)
     if icc:
