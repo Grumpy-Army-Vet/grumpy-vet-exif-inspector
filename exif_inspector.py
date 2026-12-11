@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "22"
+VERSION = "22.1"
 
 
 # ---------- Custom widgets ----------
@@ -1204,12 +1204,20 @@ class NotesWindow(tk.Toplevel):
         self._autosave_job = None
         self.configure(bg=BG)
         self.minsize(420, 320)
-        # Beside the main window when there's room, otherwise on top of it
+        # Where the user last put it this session; otherwise the upper-right
+        # corner inside the main window, so it opens on the same monitor even
+        # with two screens. The user can drag it anywhere from there.
         app.update_idletasks()
-        x = app.winfo_rootx() + app.winfo_width() + 8
-        if x + 560 > app.winfo_screenwidth():
-            x = max(0, app.winfo_screenwidth() - 580)
-        self.geometry(f"560x640+{x}+{max(0, app.winfo_rooty())}")
+        if app.notes_geometry:
+            self.geometry(app.notes_geometry)
+        else:
+            ax, ay = app.winfo_rootx(), app.winfo_rooty()
+            aw, ah = app.winfo_width(), app.winfo_height()
+            w = max(420, min(560, aw - 40))
+            h = max(320, min(640, ah - 80))
+            x = max(ax, ax + aw - w - 20)
+            y = ay + 40
+            self.geometry(f"{w}x{h}+{x}+{y}")
         self.protocol("WM_DELETE_WINDOW", self.close)
 
         bar = tk.Frame(self, bg=BG)
@@ -1355,6 +1363,7 @@ class NotesWindow(tk.Toplevel):
 
     def close(self):
         if self._settle_unsaved("closing"):
+            self.app.notes_geometry = self.geometry()   # reopen where it was left
             self.app.notes = None
             self.destroy()
             return True
@@ -1415,6 +1424,7 @@ class ExifInspector(tk.Tk):
         self._sections = {}             # grade / ID reports shown under the EXIF lines
         self._results = {}              # grade number and bird names, for Save to Photo
         self.notes = None               # the outing notes window, when open
+        self.notes_geometry = None      # where the notes window was last left
 
         # Bottom first so it always keeps its space; top gets the rest
         self._build_menus()
