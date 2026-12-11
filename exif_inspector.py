@@ -15,12 +15,24 @@ import re
 import shutil
 import subprocess
 import os
+import sys
 import queue
 import threading
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
+
+# Windows starts the app with pythonw.exe (no console window), which leaves
+# stdout/stderr as None; any print, warning or progress bar would then crash
+# it. Send that output to a log file beside the app instead.
+if sys.stdout is None or sys.stderr is None:
+    _log = open(Path(__file__).with_name("last-run.log"), "a",
+                buffering=1, encoding="utf-8", errors="replace")
+    if sys.stdout is None:
+        sys.stdout = _log
+    if sys.stderr is None:
+        sys.stderr = _log
 
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -90,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "20.1"
+VERSION = "21"
 
 
 # ---------- Custom widgets ----------
@@ -789,23 +801,49 @@ LOW_MEMORY_GB = 12
 
 
 def find_exiftool():
-    """Locate ExifTool. Apps started from the Dock or a desktop icon get a
-    bare-bones PATH, so also look where Homebrew and the installers put it."""
+    """Locate ExifTool. Apps started from the Dock, a desktop icon or a
+    Start-menu shortcut may not see the full PATH, so also look where
+    Homebrew and the installers put it."""
     found = shutil.which("exiftool")
     if found:
         return found
-    for exe in ("/opt/homebrew/bin/exiftool", "/usr/local/bin/exiftool",
-                "/opt/local/bin/exiftool", "/usr/bin/exiftool"):
+    if os.name == "nt":
+        places = [os.path.join(b, sub, "exiftool.exe")
+                  for b in (os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", "")) if b
+                  for sub in (r"Programs\ExifTool", "ExifTool")]
+    else:
+        places = ["/opt/homebrew/bin/exiftool", "/usr/local/bin/exiftool",
+                  "/opt/local/bin/exiftool", "/usr/bin/exiftool"]
+    for exe in places:
         if os.path.isfile(exe) and os.access(exe, os.X_OK):
             return exe
+    return None
     return None
 
 
 def _ram_gb():
+    """Installed memory in GB (Linux, Mac and Windows)."""
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
     except (ValueError, OSError, AttributeError):
-        return 64.0                     # unknown: assume plenty
+        pass                            # Windows has no sysconf
+    try:
+        import ctypes
+
+        class MemStatus(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+        m = MemStatus()
+        m.dwLength = ctypes.sizeof(MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            return m.ullTotalPhys / 2**30
+    except Exception:
+        pass
+    return 64.0                         # unknown: assume plenty
 
 
 def _free_models(job):
@@ -1447,7 +1485,8 @@ class ExifInspector(tk.Tk):
             messagebox.showerror("Save to Photo",
                                  "ExifTool isn't installed, and it does the writing.\n"
                                  "Linux: sudo apt install libimage-exiftool-perl\n"
-                                 "Mac: brew install exiftool")
+                                 "Mac: brew install exiftool\n"
+                                 "Windows: winget install -e --id OliverBetz.ExifTool")
             return
         grade = self._results.get("grade", {}).get("grade")
         birds = self._results.get("id", {}).get("birds", [])
@@ -1482,7 +1521,8 @@ class ExifInspector(tk.Tk):
             cmd += [f"-XMP-dc:Subject-={word}", f"-XMP-dc:Subject+={word}"]
         cmd.append(self.image_path)
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            done = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except Exception as e:
             messagebox.showerror("Save to Photo", f"ExifTool didn't run: {e}")
             return
@@ -1538,5 +1578,7 @@ class ExifInspector(tk.Tk):
 
 if __name__ == "__main__":
     mp.freeze_support()
+    if getattr(sys.stdout, "name", "").endswith("last-run.log"):
+        sys.stdout.truncate(0)          # pythonw: start each run with a fresh log
     print(f"Grumpy Vet EXIF Inspector v{VERSION} ({os.path.abspath(__file__)})", flush=True)
     ExifInspector().mainloop()

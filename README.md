@@ -35,7 +35,7 @@ I built this with an AI as my power tool. I chose what to build and tested every
 
 ## What you'll need
 
-- **A computer running Linux Mint, Zorin OS or Ubuntu** (anything built on Ubuntu 24.04), **or a Mac.**
+- **A computer running Linux Mint, Zorin OS or Ubuntu** (anything built on Ubuntu 24.04), **a Mac**, or **Windows 10/11** (new, see below).
 - **8 GB of memory works, and 16 GB is comfortable.** On 8 GB machines, see the note under **If you're short on memory**.
 - **About 10 GB of free disk space**, most of it for the AI models.
 - **An internet connection** for the first run. After that it works offline.
@@ -47,7 +47,7 @@ I built this with an AI as my power tool. I chose what to build and tested every
 
 Don't worry if you're not a "terminal person." You only need to type one line, and only once.
 
-1. **Download it.** At the top of this page, click the green **Code** button → **Download ZIP**, then unzip it wherever you like. (Terminal folks: `git clone` works too.)
+1. **Download it.** Click this link: **[Download the ZIP](https://github.com/Grumpy-Army-Vet/grumpy-vet-exif-inspector/archive/refs/heads/main.zip)**, then unzip it wherever you like. (It's the same as the green **Code** button → **Download ZIP** at the top of the repository page. Terminal folks: `git clone` works too.)
 2. **Open a terminal in that folder.** On Mint: right-click inside the folder → **Open in Terminal**.
 3. **Type this and press Enter:**
 
@@ -58,6 +58,17 @@ Don't worry if you're not a "terminal person." You only need to type one line, a
 4. It will ask for your password once, to add a few system pieces. Then it downloads what it needs. Get a cup of coffee; it takes a few minutes.
 
 When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app menu and on your desktop. On a Mac, it's in your Applications folder.
+
+### On Windows (new, still being tested)
+
+1. **[Download the ZIP](https://github.com/Grumpy-Army-Vet/grumpy-vet-exif-inspector/archive/refs/heads/main.zip)**, then in Downloads right-click it → **Extract All** → **Extract**.
+2. In the unzipped folder, double-click **`install_windows`**. Windows hides the ending, so pick the one whose **Type** says **Windows Command Script** (leave the PowerShell script alone, it gets run for you). If Windows warns that it "protected your PC," click **More info → Run anyway**.
+3. If you don't have Python 3.12, it offers to install it for you. (If you'd rather install Python yourself, get **3.12** from python.org, not the newest version: the AI parts don't support the newest one yet.)
+4. It also installs ExifTool (the little program that does the writing for **Save to Photo**) and the Microsoft Visual C++ runtime the AI parts need. Windows may ask permission for that one; click **Yes**.
+
+When it's done, **Grumpy Vet EXIF Inspector** is in your Start menu and on your desktop. To remove it, double-click **`uninstall_windows.cmd`**.
+
+Windows support is brand new. If something goes sideways, please open an issue and include `GrumpyVetEXIF\last-run.log` from your user folder. You'll be helping the next person.
 
 > **The first time you grade a photo or identify a bird,** it downloads its AI models, about 6 GB. Give it a few minutes that first time. After that, it's quick.
 
