@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "21"
+VERSION = "21.1"
 
 
 # ---------- Custom widgets ----------
@@ -352,9 +352,19 @@ OUTING_SUBFOLDERS = {"post process", "jpeg", "jpg", "nef", "raw", "export", "exp
 _DATE_IN_NAME = re.compile(r"\b\d{1,2}[-_.]\d{1,2}[-_.]\d{2,4}\b|\b\d{4}[-_.]\d{1,2}[-_.]\d{1,2}\b")
 
 
+def _clean_text(value):
+    """EXIF text as plain words. In-camera JPEGs pad empty fields with NUL
+    characters, and a NUL cuts the text off in Tk and the Windows clipboard."""
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        value = value.decode("latin-1", "replace")
+    return str(value).replace("\x00", "").strip()
+
+
 def _tidy_brand(text):
     """'NIKON CORPORATION' -> 'Nikon'; 'SIGMA' -> 'Sigma'; leaves mixed case alone."""
-    text = (text or "").strip()
+    text = _clean_text(text)
     first = text.split()[0] if text else ""
     if first.isupper() and len(first) > 2:
         return first.capitalize()
@@ -362,16 +372,16 @@ def _tidy_brand(text):
 
 
 def _camera_and_lens(exif, sub):
-    make = (exif.get(TAG_MAKE) or "").strip()
-    model = (exif.get(TAG_MODEL) or "").strip()
+    make = _clean_text(exif.get(TAG_MAKE))
+    model = _clean_text(exif.get(TAG_MODEL))
     brand = _tidy_brand(make)
     if brand and model.upper().startswith(brand.upper()):
         model = model[len(brand):].strip()             # "NIKON Z 9" -> "Z 9"
     camera = f"{brand} {model}".strip()
 
     lens = sub.get(TAG_LENS_MODEL) or ""
-    lens = (lens if isinstance(lens, str) else format_value(lens)).strip()
-    lbrand = _tidy_brand(sub.get(TAG_LENS_MAKE) or "")
+    lens = _clean_text(lens if isinstance(lens, str) else format_value(lens))
+    lbrand = _tidy_brand(sub.get(TAG_LENS_MAKE))
     if lens and lbrand and not lens.upper().startswith(lbrand.upper()):
         lens = f"{lbrand} {lens}"
     return camera, lens
@@ -443,7 +453,7 @@ def build_caption(path, birds):
     gear = [g for g in gear if g]
     if gear:
         lines.append(" · ".join(gear))
-    return "\n".join(lines)
+    return "\n".join(lines).replace("\x00", "")   # belt and braces: no NULs reach Tk or the clipboard
 
 
 def read_saved_line(path):
