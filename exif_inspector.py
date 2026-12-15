@@ -96,13 +96,13 @@ FILE_STRUCTURE_TAGS = {
 
 # File-dialog filter. Linux matches these case-sensitively, so list both
 # cases or camera files like _Z090001.JPG won't show up.
-_EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "webp")
+_EXTS = ("jpg", "jpeg", "tif", "tiff", "png", "heic", "heif", "hif", "webp")
 IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "21.1"
+VERSION = "22.2"
 
 
 # ---------- Custom widgets ----------
@@ -301,13 +301,63 @@ def _ifd(exif, tag):
         return {}
 
 
+def _hlg_to_srgb(path):
+    """Nikon Z8/Z9 .HIF (10-bit HLG, BT.2020) -> 8-bit sRGB PIL image.
+
+    Read straight, HLG looks dark, flat and purple-tinted, which also drags
+    the grade down. This follows the standard HLG display chain (ITU-R
+    BT.2100 at 1000 nits, HDR reference white at SDR white per BT.2408),
+    converts BT.2020 color to sRGB, and rolls off the brightest highlights
+    gently instead of clipping them. Done in strips so a 45 MP file stays
+    quick and light on memory."""
+    import numpy as np
+    import pillow_heif
+    heif = pillow_heif.open_heif(path, convert_hdr_to_8bit=False)
+    src = np.asarray(heif)                    # RGB;16, 10-bit values scaled up
+    # HLG signal -> scene light, as a lookup on the 16-bit code values
+    v = np.arange(65536, dtype=np.float64) / 65535.0
+    a, b, c = 0.17883277, 0.28466892, 0.55991073
+    eotf = np.where(v <= 0.5, v * v / 3.0,
+                    (np.exp((v - c) / a) + b) / 12.0).astype(np.float32)
+    # linear light -> sRGB 8-bit, as a lookup on 16-bit linear
+    lin = np.arange(65536, dtype=np.float64) / 65535.0
+    srgb = np.where(lin <= 0.0031308, 12.92 * lin,
+                    1.055 * np.power(lin, 1 / 2.4) - 0.055)
+    to8 = np.clip(srgb * 255 + 0.5, 0, 255).astype(np.uint8)
+    m = np.array([[1.6605, -0.5876, -0.0728],          # BT.2020 -> BT.709
+                  [-0.1246, 1.1329, -0.0083],
+                  [-0.0182, -0.1006, 1.1187]], np.float32).T
+    k = 4.0                                              # highlight roll-off
+    out = np.empty(src.shape, np.uint8)
+    for y in range(0, src.shape[0], 512):
+        e = eotf[src[y:y + 512]]
+        lum = e[..., 0] * 0.2627 + e[..., 1] * 0.6780 + e[..., 2] * 0.0593
+        d = e * (np.power(np.maximum(lum, 1e-6), 0.2) * (1000 / 203.0))[..., None]
+        d = np.maximum(d @ m, 0)
+        d = d / (1 + d / k) * (1 + 1 / k)
+        out[y:y + 512] = to8[(np.minimum(d, 1.0) * 65535).astype(np.uint16)]
+    return Image.fromarray(out, "RGB")
+
+
+def _is_hlg(im):
+    nclx = im.info.get("nclx_profile") or {}
+    return getattr(im, "format", "") in ("HEIF", "AVIF") and \
+        nclx.get("transfer_characteristics") == 18
+
+
 def load_rgb(im):
     """Upright, 8-bit sRGB copy of an opened image.
 
     Lightroom often exports in Adobe RGB or ProPhoto RGB. Shown as if it were
     sRGB, that looks flat and washed out, and it skews the exposure and look
     scores. So if the file carries a color profile, convert to sRGB first.
+    Nikon .HIF files are HDR (HLG) and get tone-mapped to sRGB instead.
     """
+    if _is_hlg(im) and getattr(im, "filename", None):
+        try:
+            return _hlg_to_srgb(im.filename)
+        except Exception:
+            pass                       # fall back to the plain 8-bit read
     icc = im.info.get("icc_profile")
     img = ImageOps.exif_transpose(im)
     if icc:
@@ -393,9 +443,7 @@ def place_from_path(path):
     Uses the outing folder (skipping NEF / JPEG / POST PROCESS), or failing
     that the file name, but only when it carries a date the way Phil names
     outings, so a plain 'Pictures' folder isn't mistaken for a place."""
-    folder = os.path.dirname(os.path.abspath(path))
-    if os.path.basename(folder).lower() in OUTING_SUBFOLDERS:
-        folder = os.path.dirname(folder)
+    folder = outing_folder(path)
     candidates = [os.path.basename(folder),
                   re.sub(r"\s+-\s+\d+(-\d+)?$", "", os.path.splitext(os.path.basename(path))[0])]
     for name in candidates:
@@ -406,6 +454,79 @@ def place_from_path(path):
             if place:
                 return place
     return ""
+
+
+def outing_folder(path):
+    """The outing folder for a photo: one level up from NEF / JPEG / POST PROCESS."""
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.basename(folder).lower() in OUTING_SUBFOLDERS:
+        folder = os.path.dirname(folder)
+    return folder
+
+
+def default_notes_name(path):
+    """'Ft Pickens 04-14-2027.txt' from the outing folder (or a dated file name)."""
+    if path:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        for name in (os.path.basename(outing_folder(path)),
+                     re.sub(r"\s+-\s+\d+(-\d+)?$", "", stem)):
+            if _DATE_IN_NAME.search(name):
+                return f"{name}.txt"
+    return "Bird notes.txt"
+
+
+RAW_EXTS = {".nef", ".nrw", ".cr2", ".cr3", ".arw", ".raf", ".orf", ".rw2", ".dng", ".pef"}
+
+
+def find_raw_for(path):
+    """Suggest the raw file that goes with a JPEG, from the outing's NEF folder.
+
+    Matches the same file name first ('NF00144.JPG' -> 'NF00144.NEF'), then the
+    index number Phil adds to processed JPEGs ('Pelican - 144.jpg' or
+    'Pelican - 144-1.jpg' -> the one raw file whose name ends in 144).
+    Returns the raw file's name, or "" when there's no single clear match."""
+    outing = outing_folder(path)
+    here = os.path.dirname(os.path.abspath(path))
+    try:
+        raw_dirs = [os.path.join(outing, d) for d in os.listdir(outing)
+                    if d.lower() in ("nef", "raw") and os.path.isdir(os.path.join(outing, d))]
+    except OSError:
+        return ""
+    raws = []
+    for d in raw_dirs + [here]:
+        try:
+            raws += [f for f in os.listdir(d)
+                     if os.path.splitext(f)[1].lower() in RAW_EXTS]
+        except OSError:
+            pass
+    stem = os.path.splitext(os.path.basename(path))[0]
+    same = [f for f in raws if os.path.splitext(f)[0].lower() == stem.lower()]
+    if same:
+        return same[0]
+    m = re.search(r"\s-\s*(\d+)(?:-\d+)?$", stem)
+    if not m:
+        return ""
+    want = int(m.group(1))
+    hits = sorted({f for f in raws
+                   if (n := re.findall(r"\d+", os.path.splitext(f)[0])) and int(n[-1]) == want})
+    return hits[0] if len(hits) == 1 else ""
+
+
+def photo_log_facts(path):
+    """Time taken, shutter and aperture, for a line in the outing notes."""
+    try:
+        with Image.open(path) as img:
+            exif = img.getexif()
+            sub = _ifd(exif, TAG_EXIF_IFD)
+    except Exception:
+        return "", "", ""
+    when = ""
+    stamp = _clean_text(sub.get(TAG_DATETIME_ORIG) or exif.get(TAG_DATETIME))
+    if len(stamp) >= 16:
+        when = stamp[11:16]                               # "2025:01:17 10:04:35" -> "10:04"
+    shutter = (format_shutter(sub.get(TAG_EXPOSURE)) or "").replace(" sec", " s")
+    fnum = _num(sub.get(TAG_FNUMBER))
+    return when, shutter, (f"f/{fnum:g}" if fnum else "")
 
 
 def build_caption(path, birds):
@@ -1106,6 +1227,227 @@ def _run_id(path):
 _JOB_FUNCS = {"grade": _run_grade, "id": _run_id}
 
 
+# ---------- The Grumpy menu (label, window title, message) ----------
+GRUMPY_MENU = [
+    ("Get Me a Coffee", "Coffee",
+     "Brewing…\n\nEstimated time: longer than a Windows update."),
+    ("Really Bad Day", "Really Bad Day",
+     "Go look at a bird.\n\nDoctor's orders."),
+    ("I Need Jim Beam", "Jim Beam",
+     "Not until the photos are graded, soldier."),
+]
+
+
+# ---------- Outing notes ----------
+class NotesWindow(tk.Toplevel):
+    """A plain-text notebook for an outing, kept beside the main window.
+
+    Lives in a .txt file (normally in the outing folder), saves itself a moment
+    after each change once it has a name, and can be reopened and added to later."""
+
+    AUTOSAVE_MS = 1500
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.app = app
+        self.path = None
+        self._autosave_job = None
+        self.configure(bg=BG)
+        self.minsize(420, 320)
+        # Where the user last put it this session; otherwise the upper-right
+        # corner inside the main window, so it opens on the same monitor even
+        # with two screens. The user can drag it anywhere from there.
+        app.update_idletasks()
+        if app.notes_geometry:
+            self.geometry(app.notes_geometry)
+        else:
+            ax, ay = app.winfo_rootx(), app.winfo_rooty()
+            aw, ah = app.winfo_width(), app.winfo_height()
+            w = max(420, min(560, aw - 40))
+            h = max(320, min(640, ah - 80))
+            x = max(ax, ax + aw - w - 20)
+            y = ay + 40
+            self.geometry(f"{w}x{h}+{x}+{y}")
+        self.protocol("WM_DELETE_WINDOW", self.close)
+
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(side="top", fill="x", padx=12, pady=(12, 8))
+        RoundButton(bar, "Add This Photo", self.add_photo_line, width=150).pack(side="left")
+        RoundButton(bar, "Save", self.save, width=90).pack(side="left", padx=(8, 0))
+        self.status = tk.Label(bar, text="", bg=BG, fg=MUTED, font=FONT)
+        self.status.pack(side="right")
+
+        box = tk.Frame(self, bg=BG, highlightthickness=1, highlightbackground=BORDER)
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        sb = tk.Scrollbar(box, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(box, font=FONT, fg=TEXT, bg=BG, wrap="word", undo=True,
+                            relief="flat", padx=12, pady=10, spacing1=2, spacing3=2,
+                            highlightthickness=0, yscrollcommand=sb.set)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.configure(command=self.text.yview)
+        app._add_text_menu(self.text, copy_all=self._copy_all)
+        self.text.bind("<<Modified>>", self._on_modified)
+        mod = "Command" if app.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+        for k in ("s", "S"):
+            self.bind(f"<{mod}-{k}>", lambda e: (self.save(), "break")[1])
+        self._set_title()
+
+    # --- helpers ---
+    def _set_title(self):
+        name = os.path.basename(self.path) if self.path else "Untitled notes"
+        self.title(f"Notes  ·  {name}")
+
+    def _has_text(self):
+        return bool(self.text.get("1.0", "end-1c").strip())
+
+    def _copy_all(self):
+        content = self.text.get("1.0", "end-1c")
+        if content.strip():
+            self.clipboard_clear()
+            self.clipboard_append(content)
+            self.update()
+
+    def _start_dir(self):
+        if self.path:
+            return os.path.dirname(self.path)
+        if self.app.image_path:
+            return outing_folder(self.app.image_path)
+        return os.path.expanduser("~")
+
+    def _load(self, content, path):
+        self.text.delete("1.0", "end")
+        self.text.insert("1.0", content)
+        self.text.edit_reset()
+        self.text.edit_modified(False)
+        self.path = path
+        self._set_title()
+
+    def _on_modified(self, _event=None):
+        if not self.text.edit_modified():
+            return
+        self.text.edit_modified(False)
+        if self.path:
+            if self._autosave_job:
+                self.after_cancel(self._autosave_job)
+            self.status.config(text="Editing…")
+            self._autosave_job = self.after(self.AUTOSAVE_MS, self._write)
+        elif self._has_text():
+            self.status.config(text="Not saved yet")
+
+    def _write(self):
+        """Write the notes to self.path. Returns True when they're safely on disk."""
+        self._autosave_job = None
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                f.write(self.text.get("1.0", "end-1c").rstrip("\n") + "\n")
+        except OSError as e:
+            self.status.config(text="Not saved!")
+            messagebox.showerror("Notes", f"Couldn't save the notes:\n{e}", parent=self)
+            return False
+        self.status.config(text=f"Saved ✓ {datetime.datetime.now():%H:%M}")
+        return True
+
+    def _settle_unsaved(self, doing):
+        """Before replacing or closing unnamed notes, offer to save them.
+        Returns False if the person cancels."""
+        if self.path:
+            if self._autosave_job:
+                self.after_cancel(self._autosave_job)
+                return self._write()
+            return True
+        if not self._has_text():
+            return True
+        answer = messagebox.askyesnocancel(
+            "Notes", f"These notes haven't been saved. Save them before {doing}?", parent=self)
+        if answer is None:
+            return False
+        return self.save_as() if answer else True
+
+    # --- File menu actions ---
+    def new_notes(self):
+        if self._settle_unsaved("starting new notes"):
+            self._load("", None)
+            self.status.config(text="")
+            self.text.focus_set()
+
+    def open_notes(self):
+        if not self._settle_unsaved("opening other notes"):
+            return
+        path = filedialog.askopenfilename(
+            parent=self, title="Open Notes", initialdir=self._start_dir(),
+            filetypes=[("Text files", "*.txt *.TXT"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                content = f.read()
+        except OSError as e:
+            messagebox.showerror("Open Notes", f"Couldn't open the notes:\n{e}", parent=self)
+            return
+        self._load(content, path)
+        self.status.config(text="Opened")
+        self.text.see("end")
+        self.text.mark_set("insert", "end-1c")
+        self.text.focus_set()
+
+    def save(self):
+        if not self.path:
+            return self.save_as()
+        if self._autosave_job:
+            self.after_cancel(self._autosave_job)
+        return self._write()
+
+    def save_as(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="Save Notes As", initialdir=self._start_dir(),
+            initialfile=(os.path.basename(self.path) if self.path
+                         else default_notes_name(self.app.image_path)),
+            defaultextension=".txt",
+            filetypes=[("Text files", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return False
+        self.path = path
+        self._set_title()
+        return self._write()
+
+    def close(self):
+        if self._settle_unsaved("closing"):
+            self.app.notes_geometry = self.geometry()   # reopen where it was left
+            self.app.notes = None
+            self.destroy()
+            return True
+        return False
+
+    # --- one line per photo ---
+    def add_photo_line(self):
+        app = self.app
+        if not app.image_path:
+            messagebox.showinfo("Add This Photo", "Open a photograph first.", parent=self)
+            return
+        when, shutter, fnum = photo_log_facts(app.image_path)
+        commons = [c or l for c, l in app.known_birds()]
+        grade = app.known_grade()
+        raw = app.raw_var.get().strip()
+        parts = [os.path.basename(app.image_path)]
+        if raw:
+            parts.append(raw)
+        if commons:
+            parts.append(", ".join(dict.fromkeys(commons)))
+        if grade is not None:
+            parts.append(f"{grade:.1f}")
+        gear = " ".join(x for x in (shutter, fnum) if x)
+        if gear:
+            parts.append(gear)
+        line = (f"{when}  " if when else "") + " · ".join(parts)
+        before = self.text.get("1.0", "end-1c")
+        lead = "" if not before or before.endswith("\n") else "\n"
+        self.text.insert("end", f"{lead}{line}\n")
+        self.text.see("end")
+        self.text.mark_set("insert", "end-1c")
+        self.text.focus_set()
+
+
 # ---------- Main app ----------
 class ExifInspector(tk.Tk):
     def __init__(self):
@@ -1131,11 +1473,72 @@ class ExifInspector(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._sections = {}             # grade / ID reports shown under the EXIF lines
         self._results = {}              # grade number and bird names, for Save to Photo
+        self.notes = None               # the outing notes window, when open
+        self.notes_geometry = None      # where the notes window was last left
 
         # Bottom first so it always keeps its space; top gets the rest
+        self._build_menus()
         self._build_bottom()
         tk.Frame(self, bg=BORDER, height=1).pack(side="bottom", fill="x")
         self._build_top()
+
+    # --- menus ---
+    def _build_menus(self):
+        mac = self.tk.call("tk", "windowingsystem") == "aqua"
+        mod, key = ("Command", "Cmd") if mac else ("Control", "Ctrl")
+        bar = tk.Menu(self)
+
+        file_m = tk.Menu(bar, tearoff=0)
+        file_m.add_command(label="Open Photograph…", accelerator=f"{key}+O",
+                           command=self.open_photo)
+        file_m.add_separator()
+        file_m.add_command(label="New Notes", command=lambda: self._notes_do("new_notes"))
+        file_m.add_command(label="Open Notes…", command=lambda: self._notes_do("open_notes"))
+        file_m.add_command(label="Save Notes", accelerator=f"{key}+S (in Notes)",
+                           command=lambda: self._notes_do("save"))
+        file_m.add_command(label="Save Notes As…", command=lambda: self._notes_do("save_as"))
+        file_m.add_command(label="Show Notes", command=lambda: self._notes_do(None))
+        if not mac:                                 # the Mac has Quit in its app menu
+            file_m.add_separator()
+            file_m.add_command(label="Quit", command=self._on_close)
+        bar.add_cascade(label="File", menu=file_m)
+
+        grumpy = tk.Menu(bar, tearoff=0)
+        for label, title, msg in GRUMPY_MENU:
+            grumpy.add_command(label=label,
+                               command=lambda t=title, m=msg: messagebox.showinfo(t, m))
+        bar.add_cascade(label="Grumpy", menu=grumpy)
+
+        help_m = tk.Menu(bar, name="help", tearoff=0)
+        help_m.add_command(label="About Grumpy Vet EXIF Inspector", command=self.show_about)
+        bar.add_cascade(label="Help", menu=help_m)
+
+        self.config(menu=bar)
+        for k in ("o", "O"):
+            self.bind(f"<{mod}-{k}>", lambda e: (self.open_photo(), "break")[1])
+
+    def _notes_do(self, action):
+        """Open the notes window if needed, bring it forward, then do the action."""
+        if self.notes is None or not self.notes.winfo_exists():
+            self.notes = NotesWindow(self)
+        self.notes.deiconify()
+        self.notes.lift()
+        self.notes.focus_set()
+        if action:
+            getattr(self.notes, action)()
+
+    def show_about(self):
+        messagebox.showinfo(
+            "About",
+            f"Grumpy Vet EXIF Inspector  v{VERSION}\n\n"
+            "Reads a bird photo's EXIF, grades it 1 to 10, names the bird, "
+            "saves the results into the photo, and keeps notes for the outing.\n\n"
+            "Made by a Grumpy Army Vet, with Claude as the second pair of hands.\n\n"
+            "Standing on the shoulders of: BioCLIP 2 (Imageomics), YOLO11 "
+            "(Ultralytics), pyiqa (LAION aesthetics, TOPIQ), ExifTool (Phil "
+            "Harvey), Pillow and Python.\n\n"
+            "MIT License\n"
+            "github.com/Grumpy-Army-Vet/grumpy-vet-exif-inspector")
 
     # --- layout ---
     def _build_top(self):
@@ -1220,7 +1623,7 @@ class ExifInspector(tk.Tk):
             RoundButton(btns, label, cmd).grid(row=0, column=i, sticky="ew", padx=pad)
 
     # --- right-click menu and shortcuts for a text box ---
-    def _add_text_menu(self, text):
+    def _add_text_menu(self, text, copy_all=None):
         mac = self.tk.call("tk", "windowingsystem") == "aqua"
         mod = "Command" if mac else "Control"
         key = "Cmd" if mac else "Ctrl"
@@ -1235,7 +1638,7 @@ class ExifInspector(tk.Tk):
         menu.add_separator()
         menu.add_command(label="Select All", accelerator=f"{key}+A",
                          command=lambda: self._select_all(text))
-        menu.add_command(label="Copy All", command=self.copy_all)
+        menu.add_command(label="Copy All", command=copy_all or self.copy_all)
         menu.add_separator()
         menu.add_command(label="Clear Text",
                          command=lambda: text.delete("1.0", "end"))
@@ -1359,6 +1762,12 @@ class ExifInspector(tk.Tk):
         self.raw_var.set(m.group(1).strip() if m else "")
         self.save_status.config(text="Saved earlier" if saved.startswith("Grade:")
                                 or "Bird:" in saved else "")
+        if not m:                             # suggest the matching NEF, if there's one
+            raw = find_raw_for(path)
+            if raw:
+                self.raw_var.set(raw)
+                if not self.save_status.cget("text"):
+                    self.save_status.config(text="Raw file found in NEF folder")
         # Say which photo this is: in the title bar, and atop the output
         self.title(f"Grumpy Vet EXIF Inspector  v{VERSION}  ·  {os.path.basename(path)}")
         self._redraw()
@@ -1480,6 +1889,9 @@ class ExifInspector(tk.Tk):
         out.see("end")
 
     def _on_close(self):
+        if self.notes is not None and self.notes.winfo_exists():
+            if not self.notes.close():          # they cancelled to keep their notes
+                return
         with self._pool_lock:
             for kind in list(self._pools):
                 self._end_pool(kind, wait=False)
@@ -1544,21 +1956,33 @@ class ExifInspector(tk.Tk):
         self.save_status.config(text="Saved ✓")
         print(f"Saved to {os.path.basename(self.image_path)}: {line}", flush=True)
 
+    def known_birds(self):
+        """Birds from Identify this session, else from what Save to Photo stored."""
+        birds = self._results.get("id", {}).get("birds", [])
+        if birds or not self.image_path:
+            return birds
+        saved = read_saved_line(self.image_path)
+        c = re.search(r"Bird:\s*([^;]+)", saved)
+        l = re.search(r"Latin:\s*([^;]+)", saved)
+        cs = [x.strip() for x in c.group(1).split(",")] if c else []
+        ls = [x.strip() for x in l.group(1).split(",")] if l else []
+        n = max(len(cs), len(ls))
+        return [((cs + [None] * n)[i], (ls + [None] * n)[i]) for i in range(n)]
+
+    def known_grade(self):
+        """The grade from this session, else the one Save to Photo stored."""
+        grade = self._results.get("grade", {}).get("grade")
+        if grade is None and self.image_path:
+            m = re.search(r"Grade:\s*([\d.]+)", read_saved_line(self.image_path))
+            grade = float(m.group(1)) if m else None
+        return grade
+
     def copy_caption(self):
         """Names, place and date, and gear, ready to paste into a bird group."""
         if not self.image_path:
             messagebox.showinfo("Copy Caption", "Open a photograph first.")
             return
-        birds = self._results.get("id", {}).get("birds", [])
-        if not birds:                         # fall back to what Save to Photo stored
-            saved = read_saved_line(self.image_path)
-            c = re.search(r"Bird:\s*([^;]+)", saved)
-            l = re.search(r"Latin:\s*([^;]+)", saved)
-            cs = [x.strip() for x in c.group(1).split(",")] if c else []
-            ls = [x.strip() for x in l.group(1).split(",")] if l else []
-            if cs or ls:
-                n = max(len(cs), len(ls))
-                birds = [((cs + [None] * n)[i], (ls + [None] * n)[i]) for i in range(n)]
+        birds = self.known_birds()
         try:
             caption = build_caption(self.image_path, birds)
         except Exception as e:

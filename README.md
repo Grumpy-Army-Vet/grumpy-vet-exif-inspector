@@ -59,7 +59,7 @@ Don't worry if you're not a "terminal person." You only need to type one line, a
 
 When it says **All done**, you'll find **Grumpy Vet EXIF Inspector** in your app menu and on your desktop. On a Mac, it's in your Applications folder.
 
-### On Windows (new, still being tested)
+### On Windows
 
 1. **[Download the ZIP](https://github.com/Grumpy-Army-Vet/grumpy-vet-exif-inspector/archive/refs/heads/main.zip)**, then in Downloads right-click it → **Extract All** → **Extract**.
 2. In the unzipped folder, double-click **`install_windows`**. Windows hides the ending, so pick the one whose **Type** says **Windows Command Script** (leave the PowerShell script alone, it gets run for you). If Windows warns that it "protected your PC," click **More info → Run anyway**.
@@ -109,6 +109,29 @@ Nikon Z 9 · Nikon NIKKOR Z 180-600mm f/5.6-6.3 VR · 550mm · f/8 · 1/6400 s �
 ```
 
 The bird comes from **Identify Bird** (or from a photo you saved earlier), the date is the day you took it, and the place comes from the outing's folder name, like `Ft Pickens 12-08-2026`, with the date taken off. If your folders aren't named that way, the caption just leaves the place out.
+
+### Notes for the outing
+
+Some days the photos don't tell the whole story: the tide, the wind, the eagle that landed two feet from the truck. **File → New Notes** opens a notebook beside the app.
+
+- Type whatever you like. It's a plain text file, so it opens anywhere, phone included.
+- **Add This Photo** drops in a line for the photo you have open: the time you took it, the file, the raw file, the bird, the grade and the settings. Go through an outing and you've got a field log without typing any of that.
+- **Save Notes As** starts in the outing folder with the name filled in, like `Ft Pickens 04-14-2027.txt`. After that it saves itself as you type.
+- **Open Notes** brings back any notes file, years later if you like, to keep adding to it.
+
+If you keep your outings the way I do, the notes land right beside the photos:
+
+```
+Ft Pickens 04-14-2027/
+├── NEF/
+├── JPEG/
+├── POST PROCESS/
+└── Ft Pickens 04-14-2027.txt
+```
+
+That layout helps the **Raw file** box too. Open a JPEG and the app looks in the outing's `NEF` folder for the matching raw file, by the same name (`NF00144.JPG` → `NF00144.NEF`) or by the index number on a processed photo (`Pelican - 144.jpg` → the one raw file ending in 144). It only suggests. Check it, and type over it if it's wrong.
+
+And if you've had a morning where nothing landed in focus, there's a **Grumpy** menu. Don't expect much from it.
 
 ### What the grades mean
 
