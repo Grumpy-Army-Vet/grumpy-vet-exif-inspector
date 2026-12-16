@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "22.2"
+VERSION = "22.3"
 
 
 # ---------- Custom widgets ----------
@@ -575,6 +575,35 @@ def build_caption(path, birds):
     if gear:
         lines.append(" · ".join(gear))
     return "\n".join(lines).replace("\x00", "")   # belt and braces: no NULs reach Tk or the clipboard
+
+
+def format_saved_line(text):
+    """Lay out what Save to Photo wrote, one item per line, for reading:
+         Grade: 9.2
+         Bird: Ruby-throated Hummingbird
+           Latin: Archilochus colubris
+         Raw: PDC_0003.NEF
+    Returns None when the comment isn't one of ours (shown as-is then)."""
+    fields = {}
+    for part in (text or "").split(";"):
+        key, sep, value = part.partition(":")
+        if sep and key.strip() in ("Grade", "Bird", "Latin", "Raw"):
+            fields[key.strip()] = value.strip()
+    if "Grade" not in fields and "Bird" not in fields:
+        return None
+    lines = []
+    if "Grade" in fields:
+        lines.append(f"Grade: {fields['Grade']}")
+    commons = [c.strip() for c in fields.get("Bird", "").split(",") if c.strip()]
+    latins = [l.strip() for l in fields.get("Latin", "").split(",") if l.strip()]
+    for i in range(max(len(commons), len(latins))):
+        if i < len(commons):
+            lines.append(f"Bird: {commons[i]}")
+        if i < len(latins):
+            lines.append(f"  Latin: {latins[i]}")
+    if fields.get("Raw"):
+        lines.append(f"Raw: {fields['Raw']}")
+    return lines
 
 
 def read_saved_line(path):
@@ -1783,7 +1812,16 @@ class ExifInspector(tk.Tk):
             return
         lines = [f"File: {os.path.basename(self.image_path)}",
                  f"Folder: {os.path.dirname(self.image_path)}", ""]
-        lines += [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
+        for cb, name, value in self.tag_checks:
+            if not cb.get():
+                continue
+            saved = format_saved_line(read_saved_line(self.image_path)) \
+                if name == "UserComment" else None
+            if saved:                       # what Save to Photo wrote, easy to read
+                lines.append("UserComment:")
+                lines += [f"  {line}" for line in saved]
+            else:
+                lines.append(f"{name}: {value}")
         self._sections = {}
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
