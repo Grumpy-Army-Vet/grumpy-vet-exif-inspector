@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "22.2"
+VERSION = "23"
 
 
 # ---------- Custom widgets ----------
@@ -577,14 +577,110 @@ def build_caption(path, birds):
     return "\n".join(lines).replace("\x00", "")   # belt and braces: no NULs reach Tk or the clipboard
 
 
-def read_saved_line(path):
-    """The 'Grade: ...; Bird: ...; Raw: ...' line written by Save to Photo, or ''."""
+def format_saved_line(text):
+    """Lay out what Save to Photo wrote, one item per line, for reading:
+         Grade: 9.2
+         Bird: Ruby-throated Hummingbird
+           Latin: Archilochus colubris
+         Raw: PDC_0003.NEF
+    Returns None when the comment isn't one of ours (shown as-is then)."""
+    fields = {}
+    for part in (text or "").split(";"):
+        key, sep, value = part.partition(":")
+        if sep and key.strip() in ("Grade", "Bird", "Latin", "Raw"):
+            fields[key.strip()] = value.strip()
+    if "Grade" not in fields and "Bird" not in fields:
+        return None
+    lines = []
+    if "Grade" in fields:
+        lines.append(f"Grade: {fields['Grade']}")
+    commons = [c.strip() for c in fields.get("Bird", "").split(",") if c.strip()]
+    latins = [l.strip() for l in fields.get("Latin", "").split(",") if l.strip()]
+    for i in range(max(len(commons), len(latins))):
+        if i < len(commons):
+            lines.append(f"Bird: {commons[i]}")
+        if i < len(latins):
+            lines.append(f"  Latin: {latins[i]}")
+    if fields.get("Raw"):
+        lines.append(f"Raw: {fields['Raw']}")
+    return lines
+
+
+# Save to Photo writes four fields of its own, in a small XMP section, so
+# ExifTool and other tools list them separately: Grade, Bird, Latin, Raw.
+SAVED_FIELDS = ("Grade", "Bird", "Latin", "Raw")
+EXIFTOOL_CONFIG = r"""# Grumpy Vet EXIF Inspector: teaches ExifTool to WRITE our four fields.
+# (Reading needs nothing: plain exiftool lists Grade, Bird, Latin and Raw.)
+%Image::ExifTool::UserDefined = (
+    'Image::ExifTool::XMP::Main' => {
+        GrumpyVet => {
+            SubDirectory => { TagTable => 'Image::ExifTool::UserDefined::GrumpyVet' },
+        },
+    },
+);
+%Image::ExifTool::UserDefined::GrumpyVet = (
+    GROUPS => { 0 => 'XMP', 1 => 'XMP-GrumpyVet', 2 => 'Image' },
+    NAMESPACE => { 'GrumpyVet' => 'https://github.com/Grumpy-Army-Vet/grumpy-vet-exif-inspector/ns/1.0/' },
+    WRITABLE => 'string',
+    Grade => { Writable => 'real' },
+    Bird  => { },
+    Latin => { },
+    Raw   => { },
+);
+1;
+"""
+
+
+def exiftool_config_path():
+    """Write the ExifTool config beside the app's models (once) and return its path."""
+    path = MODEL_DIR / "grumpyvet.ExifTool_config"
+    try:
+        if not path.exists() or path.read_text() != EXIFTOOL_CONFIG:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(EXIFTOOL_CONFIG)
+    except OSError:
+        pass
+    return str(path)
+
+
+_XMP_FIELD = re.compile(
+    rb'<GrumpyVet:(Grade|Bird|Latin|Raw)>(.*?)</GrumpyVet:\1>'
+    rb'|GrumpyVet:(Grade|Bird|Latin|Raw)="(.*?)"', re.S)
+
+
+def read_saved_fields(path):
+    """Grade / Bird / Latin / Raw from the photo's XMP, as a dict (empty if none)."""
+    import html
+    try:
+        with open(path, "rb") as f:
+            data = f.read(4 * 1024 * 1024)            # XMP sits near the start
+    except OSError:
+        return {}
+    fields = {}
+    for m in _XMP_FIELD.finditer(data):
+        key = (m.group(1) or m.group(3)).decode()
+        value = (m.group(2) if m.group(1) else m.group(4)) or b""
+        fields[key] = html.unescape(value.decode("utf-8", "replace")).strip()
+    return {k: v for k, v in fields.items() if v}
+
+
+def read_old_comment(path):
+    """The UserComment, as older versions of Save to Photo wrote it (one line)."""
     try:
         with Image.open(path) as img:
             raw = _ifd(img.getexif(), TAG_EXIF_IFD).get(TAG_USER_COMMENT)
         return decode_user_comment(raw) if raw else ""
     except Exception:
         return ""
+
+
+def read_saved_line(path):
+    """What Save to Photo recorded, as 'Grade: ...; Bird: ...; Latin: ...; Raw: ...',
+    from the separate fields, or from the one-line comment older versions wrote."""
+    fields = read_saved_fields(path)
+    if fields:
+        return "; ".join(f"{k}: {fields[k]}" for k in SAVED_FIELDS if k in fields)
+    return read_old_comment(path)
 
 
 def read_all_tags(path):
@@ -1783,7 +1879,15 @@ class ExifInspector(tk.Tk):
             return
         lines = [f"File: {os.path.basename(self.image_path)}",
                  f"Folder: {os.path.dirname(self.image_path)}", ""]
-        lines += [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
+        saved = format_saved_line(read_saved_line(self.image_path))
+        if saved:                           # what Save to Photo recorded, up top
+            lines += saved + [""]
+        for cb, name, value in self.tag_checks:
+            if not cb.get():
+                continue
+            if name == "UserComment" and format_saved_line(value):
+                continue                    # an old one-line save, already shown above
+            lines.append(f"{name}: {value}")
         self._sections = {}
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
@@ -1938,7 +2042,18 @@ class ExifInspector(tk.Tk):
             parts.append(f"Raw: {raw}")
         line = "; ".join(parts)
 
-        cmd = [exiftool, "-overwrite_original", "-P", "-m", f"-EXIF:UserComment={line}"]
+        cmd = [exiftool, "-config", exiftool_config_path(),   # -config must come first
+               "-overwrite_original", "-P", "-m"]
+        if grade is not None:
+            cmd.append(f"-XMP-GrumpyVet:Grade={grade:.1f}")
+        if commons:
+            cmd.append("-XMP-GrumpyVet:Bird=" + ", ".join(commons))
+        if latins:
+            cmd.append("-XMP-GrumpyVet:Latin=" + ", ".join(latins))
+        if raw:
+            cmd.append(f"-XMP-GrumpyVet:Raw={raw}")
+        if format_saved_line(read_old_comment(self.image_path)):
+            cmd.append("-EXIF:UserComment=")    # our old one-line version; now replaced
         for word in commons + latins:            # searchable keywords, no duplicates
             cmd += [f"-XMP-dc:Subject-={word}", f"-XMP-dc:Subject+={word}"]
         cmd.append(self.image_path)
