@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "23"
+VERSION = "23.2"
 
 
 # ---------- Custom widgets ----------
@@ -674,6 +674,20 @@ def read_old_comment(path):
         return ""
 
 
+def saved_fields(path):
+    """Grade / Bird / Latin / Raw as a dict, from the separate fields or, for
+    photos saved by older versions, from the one-line UserComment."""
+    fields = read_saved_fields(path)
+    if fields:
+        return fields
+    out = {}
+    for part in read_old_comment(path).split(";"):
+        key, sep, value = part.partition(":")
+        if sep and key.strip() in SAVED_FIELDS and value.strip():
+            out[key.strip()] = value.strip()
+    return out if ("Grade" in out or "Bird" in out) else {}
+
+
 def read_saved_line(path):
     """What Save to Photo recorded, as 'Grade: ...; Bird: ...; Latin: ...; Raw: ...',
     from the separate fields, or from the one-line comment older versions wrote."""
@@ -710,6 +724,8 @@ def read_all_tags(path):
                 seen.add(name)
                 if group == "exif" and tid == TAG_USER_COMMENT:
                     text = decode_user_comment(raw)
+                    if format_saved_line(text):
+                        continue       # an old Save to Photo line: listed as fields below
                 elif group == "exif" and tid == TAG_EXPOSURE:
                     text = format_shutter(raw) or format_value(raw)
                 elif group == "exif" and tid == TAG_FNUMBER and _num(raw):
@@ -721,6 +737,8 @@ def read_all_tags(path):
                 if len(text) > MAX_VALUE_LEN:
                     text = text[:MAX_VALUE_LEN] + "…"
                 tags.append((f"{group}:{tid}", name, text or "(empty)"))
+    for key, value in saved_fields(path).items():   # what Save to Photo recorded
+        tags.append((f"saved:{key}", key, value))
     tags.sort(key=lambda t: t[1].lower())      # one A-Z list across all groups
     return tags
 
@@ -1686,6 +1704,7 @@ class ExifInspector(tk.Tk):
                              bg=BG, relief="flat", highlightthickness=1,
                              highlightbackground=BORDER, highlightcolor=BORDER)
         raw_entry.pack(side="left", fill="x", expand=True, padx=(10, 10), ipady=6)
+        self._add_entry_menu(raw_entry)
         self.save_status = tk.Label(save_row, text="", bg=BG, fg=TEXT, font=FONT)
         RoundButton(save_row, "Save to Photo", self.save_to_photo,
                     width=170).pack(side="right")
@@ -1768,6 +1787,45 @@ class ExifInspector(tk.Tk):
         for k in ("a", "A"):
             text.bind(f"<{mod}-{k}>", lambda e: self._select_all(text))
 
+    def _add_entry_menu(self, entry):
+        """Right-click Cut / Copy / Paste / Select All / Clear for a one-line box."""
+        mac = self.tk.call("tk", "windowingsystem") == "aqua"
+        key = "Cmd" if mac else "Ctrl"
+        menu = tk.Menu(entry, tearoff=0)
+        menu.add_command(label="Cut", accelerator=f"{key}+X",
+                         command=lambda: entry.event_generate("<<Cut>>"))
+        menu.add_command(label="Copy", accelerator=f"{key}+C",
+                         command=lambda: entry.event_generate("<<Copy>>"))
+        menu.add_command(label="Paste", accelerator=f"{key}+V",
+                         command=lambda: entry.event_generate("<<Paste>>"))
+        menu.add_separator()
+        menu.add_command(label="Select All",
+                         command=lambda: (entry.select_range(0, "end"), entry.icursor("end")))
+        menu.add_command(label="Clear", command=lambda: entry.delete(0, "end"))
+
+        def popup(event):
+            entry.focus_set()
+            has_sel = entry.selection_present()
+            try:
+                has_clip = bool(self.clipboard_get())
+            except tk.TclError:
+                has_clip = False
+            has_text = bool(entry.get())
+            menu.entryconfigure("Cut", state="normal" if has_sel else "disabled")
+            menu.entryconfigure("Copy", state="normal" if has_sel else "disabled")
+            menu.entryconfigure("Paste", state="normal" if has_clip else "disabled")
+            for item in ("Select All", "Clear"):
+                menu.entryconfigure(item, state="normal" if has_text else "disabled")
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
+        buttons = ["<Button-2>", "<Button-3>", "<Control-Button-1>"] if mac else ["<Button-3>"]
+        for b in buttons:
+            entry.bind(b, popup)
+
     @staticmethod
     def _select_all(text):
         text.tag_add("sel", "1.0", "end-1c")
@@ -1796,6 +1854,13 @@ class ExifInspector(tk.Tk):
             cb.pack(anchor="w", pady=3)
             self.tag_checks.append((cb, name, value))
         self.check_scroll.scroll_to_top()
+
+    def _reload_tags_keep_checks(self):
+        ticked = {name for cb, name, _v in self.tag_checks if cb.get()}
+        self._load_tag_checks(read_all_tags(self.image_path))
+        for cb, name, _v in self.tag_checks:
+            if name in ticked or name in SAVED_FIELDS:
+                cb.set(True)
 
     def _toggle_all_tags(self, state):
         for cb, _n, _v in self.tag_checks:
@@ -1879,15 +1944,7 @@ class ExifInspector(tk.Tk):
             return
         lines = [f"File: {os.path.basename(self.image_path)}",
                  f"Folder: {os.path.dirname(self.image_path)}", ""]
-        saved = format_saved_line(read_saved_line(self.image_path))
-        if saved:                           # what Save to Photo recorded, up top
-            lines += saved + [""]
-        for cb, name, value in self.tag_checks:
-            if not cb.get():
-                continue
-            if name == "UserComment" and format_saved_line(value):
-                continue                    # an old one-line save, already shown above
-            lines.append(f"{name}: {value}")
+        lines += [f"{name}: {value}" for cb, name, value in self.tag_checks if cb.get()]
         self._sections = {}
         self.output.delete("1.0", "end")
         self.output.insert("1.0", "\n".join(lines))
@@ -2069,6 +2126,7 @@ class ExifInspector(tk.Tk):
                                  + (done.stderr or done.stdout).strip()[:500])
             return
         self.save_status.config(text="Saved ✓")
+        self._reload_tags_keep_checks()       # the new Grade / Bird / Latin / Raw show up
         print(f"Saved to {os.path.basename(self.image_path)}: {line}", flush=True)
 
     def known_birds(self):
