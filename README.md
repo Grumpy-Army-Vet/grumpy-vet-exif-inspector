@@ -93,7 +93,7 @@ Latin : Archilochus colubris
 Raw   : PDC_0004.NEF
 ```
 
-and adds the bird's names as keywords. Paste the raw file name from Lightroom into the **Raw file** box first if you want it recorded (the app often fills it in for you from the outing's NEF folder). It's written with ExifTool, so **your picture isn't re-compressed**: the pixels, the color profile and Lightroom's own metadata stay exactly as they were. The next time you open that photo, the app shows "Saved earlier," fills the raw file name back in, and puts those four lines at the top of its output.
+and adds the bird's names as keywords. Paste the raw file name from Lightroom into the **Raw file** box first if you want it recorded (the app often fills it in for you from the outing's NEF folder). It's written with ExifTool, so **your picture isn't re-compressed**: the pixels, the color profile and Lightroom's own metadata stay exactly as they were. The next time you open that photo, the app shows "Saved earlier," fills the raw file name back in, and lists Grade, Bird, Latin and Raw in the tag list on the right, in alphabetical order with everything else.
 
 Then finding your best shots is one line in a terminal. For example, every osprey graded 8 or better, anywhere under a folder:
 
