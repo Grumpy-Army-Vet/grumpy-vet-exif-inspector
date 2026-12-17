@@ -102,7 +102,7 @@ IMAGE_PATTERNS = " ".join(f"*.{e} *.{e.upper()}" for e in _EXTS)
 
 # Shown in the title bar and at the top of the log, so you always know
 # which code is running, whatever the file happens to be called.
-VERSION = "23.1"
+VERSION = "23.2"
 
 
 # ---------- Custom widgets ----------
@@ -1704,6 +1704,7 @@ class ExifInspector(tk.Tk):
                              bg=BG, relief="flat", highlightthickness=1,
                              highlightbackground=BORDER, highlightcolor=BORDER)
         raw_entry.pack(side="left", fill="x", expand=True, padx=(10, 10), ipady=6)
+        self._add_entry_menu(raw_entry)
         self.save_status = tk.Label(save_row, text="", bg=BG, fg=TEXT, font=FONT)
         RoundButton(save_row, "Save to Photo", self.save_to_photo,
                     width=170).pack(side="right")
@@ -1785,6 +1786,45 @@ class ExifInspector(tk.Tk):
         # Select All: Tk's default on Linux is Ctrl+/, and Ctrl+A jumps to line start
         for k in ("a", "A"):
             text.bind(f"<{mod}-{k}>", lambda e: self._select_all(text))
+
+    def _add_entry_menu(self, entry):
+        """Right-click Cut / Copy / Paste / Select All / Clear for a one-line box."""
+        mac = self.tk.call("tk", "windowingsystem") == "aqua"
+        key = "Cmd" if mac else "Ctrl"
+        menu = tk.Menu(entry, tearoff=0)
+        menu.add_command(label="Cut", accelerator=f"{key}+X",
+                         command=lambda: entry.event_generate("<<Cut>>"))
+        menu.add_command(label="Copy", accelerator=f"{key}+C",
+                         command=lambda: entry.event_generate("<<Copy>>"))
+        menu.add_command(label="Paste", accelerator=f"{key}+V",
+                         command=lambda: entry.event_generate("<<Paste>>"))
+        menu.add_separator()
+        menu.add_command(label="Select All",
+                         command=lambda: (entry.select_range(0, "end"), entry.icursor("end")))
+        menu.add_command(label="Clear", command=lambda: entry.delete(0, "end"))
+
+        def popup(event):
+            entry.focus_set()
+            has_sel = entry.selection_present()
+            try:
+                has_clip = bool(self.clipboard_get())
+            except tk.TclError:
+                has_clip = False
+            has_text = bool(entry.get())
+            menu.entryconfigure("Cut", state="normal" if has_sel else "disabled")
+            menu.entryconfigure("Copy", state="normal" if has_sel else "disabled")
+            menu.entryconfigure("Paste", state="normal" if has_clip else "disabled")
+            for item in ("Select All", "Clear"):
+                menu.entryconfigure(item, state="normal" if has_text else "disabled")
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+            return "break"
+
+        buttons = ["<Button-2>", "<Button-3>", "<Control-Button-1>"] if mac else ["<Button-3>"]
+        for b in buttons:
+            entry.bind(b, popup)
 
     @staticmethod
     def _select_all(text):
